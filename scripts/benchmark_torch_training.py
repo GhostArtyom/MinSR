@@ -48,6 +48,8 @@ def main():
             parser.error("--matrix sets the stages, batch sizes and eigensolver itself")
         from ._benchmark_torch_matrix import run_matrix
 
+        if separable and config.architecture != "ressum":
+            parser.error("--separable requires ResSum")
         return run_matrix(config, param_file, thermal, sweep, warmup, steps, save_tuning, separable=separable)
     if separable or save_tuning:
         parser.error("--separable and --save-tuning require --matrix")

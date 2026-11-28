@@ -9,6 +9,8 @@ def main(param_file=None, config=None, *, network_idx=None, steps=100,
     from .workflows import measure
 
     config = Config() if config is None else config
+    if config.architecture != "ressum" and (param_file is None or network_idx is not None):
+        raise ValueError(f"Use --param-file for {config.architecture}. --network-idx selects a bundled ResSum.")
     if network_idx is not None or param_file is None:
         network_idx = 1 if network_idx is None else network_idx
         config, bundled_weights = config.network_for_preset(network_idx)

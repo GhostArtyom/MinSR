@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
@@ -163,6 +164,70 @@ def check_gram_precision(device):
     finally:
         qtx.set_default_dtype(default_dtype)
     print(f"{device} MinSR promotes Gram and solver inputs for FP32 and complex64 states.")
+
+
+def check_transformer(architecture="conv-transformer"):
+    import torch
+    import quantax_torch as qtx
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+
+    pure = architecture == "transformer"
+    config = Config(L=4, depth=2 if pure else 4, channels=8 if pure else 4, architecture=architecture, attention_heads=2,
+                    device="cpu", seed=42, max_parallel=64)
+    assert Config(architecture=architecture).max_parallel == 128
+    assert config.jacobian_batch == 2
+    hamiltonian, ordinary = _system(config, False)
+    spins = torch.as_tensor(configurations())
+    grid = spins.reshape(-1, config.L, config.L)
+    if pure:
+        assert not any(isinstance(layer, qtx.nn.Conv) for layer in ordinary.ansatz[0].modules())
+        assert (ordinary(spins).amax() - ordinary(spins).amin()) > 1e-6
+    with torch.no_grad():
+        # Exercise translation symmetry with learned biases as well as zero initialization.
+        bias = ordinary.ansatz[0][2].relative_bias
+        bias.copy_(torch.linspace(-0.3, 0.3, bias.numel()).reshape_as(bias))
+    for direction in (1, 2):
+        translated = grid.roll(1, dims=direction).flatten(1)
+        torch.testing.assert_close(ordinary(translated), ordinary(spins), rtol=1e-6, atol=1e-7)
+
+    with TemporaryDirectory() as folder:
+        checkpoint = Path(folder) / "ordinary.pt"
+        ordinary.save(checkpoint, metadata={"network": config.network, "L": config.L})
+        _, loaded = _system(config, False, checkpoint)
+        torch.testing.assert_close(loaded(spins), ordinary(spins), rtol=0, atol=0)
+        _, projected = _system(config, True, checkpoint)
+
+    wf = projected(spins)
+    rotated = grid.rot90(1, dims=(1, 2)).flatten(1)
+    reflected = grid.flip(1).flatten(1)
+    if pure:
+        assert ordinary.nsymm == 1 and projected.nsymm == 2
+        for transformed in (rotated, reflected):
+            torch.testing.assert_close(ordinary(transformed), ordinary(spins), rtol=1e-6, atol=1e-7)
+        explicit = qtx.state.Variational(
+            projected.ansatz[0], symm=projected.symm + qtx.symmetry.C4v(), max_parallel=config.max_parallel,
+        )
+        assert explicit.nsymm == 16
+        torch.testing.assert_close(explicit(spins), wf, rtol=1e-6, atol=1e-7)
+    for transformed in (-spins, rotated, reflected):
+        torch.testing.assert_close(projected(transformed), wf, rtol=1e-6, atol=1e-7)
+
+    generic = qtx.operator.Operator(hamiltonian.op_list)
+    for state in (ordinary, projected):
+        samples = qtx.sampler.Samples(spins, state(spins), reweight=1.0)
+        torch.testing.assert_close(hamiltonian.Oloc(state, samples), generic.Oloc(state, samples),
+                                   rtol=1e-6, atol=1e-6)
+        optimizer = qtx.optimizer.MinSR(state, hamiltonian, jacobian_batch=config.jacobian_batch)
+        blocks = sorted(optimizer.jacobian_blocks(spins))
+        jacobian = torch.cat([jac for _, jac in blocks], dim=1)
+        torch.testing.assert_close(jacobian, state.jacobian(spins, chunk_size=2), rtol=1e-5, atol=2e-6)
+        step = optimizer.get_step(samples)
+        assert bool(step.isfinite().all())
+        weights = state.get_params_flatten()
+        state.update(config.step_size * step)
+        assert not torch.equal(weights, state.get_params_flatten())
+    print(f"CPU {architecture} symmetry, checkpoint, local energy, Jacobian and MinSR checks passed.")
 
 
 def _exchange_pair(state, spins, *, compact=False, reweight=1.0):
@@ -706,11 +771,17 @@ def main():
     mode.add_argument("--export-jax", type=Path)
     mode.add_argument("--reference", type=Path)
     mode.add_argument("--cuda-fast-paths", action="store_true")
+    mode.add_argument("--transformer", action="store_true")
+    mode.add_argument("--pure-transformer", action="store_true")
     args = parser.parse_args()
     if args.export_jax is not None:
         export_jax(args.export_jax)
     elif args.cuda_fast_paths:
         check_cuda_fast_paths()
+    elif args.transformer:
+        check_transformer()
+    elif args.pure_transformer:
+        check_transformer("transformer")
     else:
         check(args.reference)
 

@@ -73,6 +73,10 @@ ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 临时测试用 `--output-dir runs/<测试名>` 指定独立的输出根目录。
 
+### Transformer 波函数
+
+用 `--architecture conv-transformer` 或 `--architecture transformer` 在同一个 10 × 10 周期方格上运行三阶段管线。两种模型的结构、对称性、批量设置和验收步骤详见 [Transformer 波函数指南](transformer-wavefunctions.md)。
+
 ### CUDA 开关
 
 可在 `Config` 设置。命令行参数使用小写连字符，布尔开关可加 `--no-` 前缀关闭。

@@ -9,3 +9,4 @@ from .prod_nets import ResProd, SchmittNet, SinhCosh
 from .shallow_nets import RBM_Conv, RBM_Dense, SingleConv, SingleDense
 from .sign_net import MarshallSign, Neel120, SgnNet, StripeSign
 from .sum_nets import ResSum
+from .transformer import ConvTransformer, Transformer

@@ -140,6 +140,8 @@ Use the project interpreter to check CUDA availability and launch the training, 
 
 Pass `--device cpu` to run on CPU. Pipeline configuration and standalone entry points are documented in the [PyTorch guide](docs/pytorch-migration-plan.md#安装和运行).
 
+Select `--architecture conv-transformer` or `--architecture transformer` to train a Transformer wave function. See the [Transformer wave function guide](docs/transformer-wavefunctions.md) for model settings and validation.
+
 ### CUDA compatibility and troubleshooting
 
 Install an NVIDIA driver that supports the CUDA runtime selected by the project. `nvidia-smi` reports the CUDA version supported by the driver. [JAX installation guide](https://docs.jax.dev/en/latest/installation.html)

@@ -10,6 +10,7 @@ from pathlib import Path
 # Edit these settings, then run: python -m examples_torch.run_pipeline
 ROOT = Path(__file__).resolve().parents[1]
 FROM_CHECKPOINT = None  # Set to a training checkpoint to skip the first stage.
+ARCHITECTURES = ("ressum", "conv-transformer", "transformer")
 # Keep lattice and network settings shared. A stage can override nsamples or
 # max_parallel, or set thermal_steps and sweep_steps instead of the defaults.
 STAGES = {
@@ -25,14 +26,14 @@ class Config:
     L: int = 10
     J1: float = 1.0
     J2: float = 0.5
-    depth: int = 16
-    channels: int = 16
+    depth: int | None = None
+    channels: int | None = None
     kernel_size: int = 3
     use_sinh: bool = True
     nsamples: int = 1000
     training_reweight: float = 1.0
     step_size: float = 1e-3
-    max_parallel: int = 32768
+    max_parallel: int | None = None
     projected_forward_batch: int | None = None  # CUDA ResSum uses 4096 for projected sampling when omitted.
     local_energy_forward_batch: int | None = None
     projected_periodic_conv: bool = True  # IEEE FP32 periodic convolution on supported CUDA GPUs.
@@ -45,16 +46,34 @@ class Config:
     output_dir: Path = ROOT / "runs" / "torch"
     eigh_backend: str | None = None
     diagnostics: bool = False
+    architecture: str = "ressum"
+    attention_heads: int = 4
 
     def __post_init__(self):
+        if self.architecture not in ARCHITECTURES:
+            raise ValueError(f"Unknown architecture {self.architecture!r}.")
+        pure_transformer = self.architecture == "transformer"
+        has_attention = self.architecture != "ressum"
+        if self.depth is None:
+            object.__setattr__(self, "depth", 4 if pure_transformer else 16)
+        if self.channels is None:
+            object.__setattr__(self, "channels", 32 if pure_transformer else 16)
+        if self.max_parallel is None:
+            object.__setattr__(self, "max_parallel", 128 if has_attention else 32768)
+        if has_attention and self.jacobian_batch is None and str(self.device).partition(":")[0] == "cpu":
+            object.__setattr__(self, "jacobian_batch", 2)
         if self.L < 2 or self.L % 2:
             raise ValueError("This square-lattice example needs an even L with L >= 2.")
-        if self.depth < 2 or self.depth % 2:
-            raise ValueError("depth must be positive and even.")
-        if min(self.channels, self.kernel_size, self.nsamples, self.max_parallel) < 1:
+        if self.depth < 1 or (not pure_transformer and self.depth % 2):
+            raise ValueError("depth must be positive and the number of convolution layers must be even.")
+        if min(self.channels, self.nsamples, self.max_parallel) < 1 or (not pure_transformer and self.kernel_size < 1):
             raise ValueError("Network and batch sizes must be positive.")
         if self.training_reweight not in (1.0, 2.0):
             raise ValueError("training_reweight must be 1.0 or 2.0.")
+        if pure_transformer and self.channels < 2:
+            raise ValueError("Transformer requires at least two channels.")
+        if has_attention and (self.attention_heads < 1 or self.channels % self.attention_heads):
+            raise ValueError("channels must be divisible by positive attention_heads.")
         if self.jacobian_batch is not None and self.jacobian_batch < 1:
             raise ValueError("jacobian_batch must be positive.")
         if self.projected_forward_batch is not None and self.projected_forward_batch < 1:
@@ -72,7 +91,12 @@ class Config:
 
     @property
     def network(self):
-        return {key: getattr(self, key) for key in ("depth", "channels", "kernel_size", "use_sinh")}
+        options = {key: getattr(self, key) for key in ("depth", "channels", "kernel_size", "use_sinh")}
+        if self.architecture == "transformer":
+            del options["kernel_size"]
+        if self.architecture != "ressum":
+            options.update(architecture=self.architecture, attention_heads=self.attention_heads)
+        return options
 
     def sampling(self, thermal_steps, sweep_steps, *, measurement=False):
         thermal_default = 100 if measurement else 20
@@ -99,18 +123,25 @@ PRESETS = {
 
 
 def add_common_options(parser, defaults=Config()):
-    for name in ("L", "J1", "J2", "depth", "channels", "kernel_size", "nsamples",
-                 "step_size", "max_parallel",
-                 "seed", "device", "output_dir"):
+    for name in ("L", "J1", "J2", "kernel_size", "nsamples", "step_size", "seed", "device", "output_dir"):
         value = getattr(defaults, name)
         kind = Path if isinstance(value, Path) else type(value)
         flag = name.lower().replace("_", "-")
         parser.add_argument(f"--{flag}", dest=name, type=kind, default=value)
+    parser.add_argument("--architecture", choices=ARCHITECTURES, default=defaults.architecture)
+    parser.add_argument("--depth", type=int,
+                        help=f"Number of convolution layers or Transformer blocks ({defaults.architecture}: {defaults.depth}).")
+    parser.add_argument("--channels", type=int,
+                        help=f"Feature width ({defaults.architecture}: {defaults.channels}).")
+    parser.add_argument("--attention-heads", type=int, default=defaults.attention_heads,
+                        help="Number of attention heads (default: 4).")
+    parser.add_argument("--max-parallel", type=int,
+                        help="Maximum forward batch in orbit members (ResSum: 32768, attention models: 128).")
     parser.add_argument("--projected-forward-batch", type=int, default=defaults.projected_forward_batch,
                         help="Set the projected CUDA sampling batch in orbit members.")
     parser.add_argument("--local-energy-forward-batch", type=int, default=defaults.local_energy_forward_batch,
                         help="Set the local-energy forward batch in orbit members (CUDA default: 4096).")
-    parser.add_argument("--jacobian-batch", type=int, default=defaults.jacobian_batch,
+    parser.add_argument("--jacobian-batch", type=int,
                         help="Samples per MinSR derivative batch (CUDA training default: 1000).")
     parser.add_argument("--eigh-backend", choices=("default", "cusolver", "magma"), default=defaults.eigh_backend,
                         help="Select the CUDA linear algebra backend for the training process.")
@@ -239,4 +270,8 @@ if __name__ == "__main__":
     controls = {key: args.pop(key) for key in (
         "steps", "symm_steps", "measure_steps", "from_checkpoint", "initial_weights",
     )}
+    if args["architecture"] == PIPELINE_CONFIG.architecture:
+        for key in ("depth", "channels", "max_parallel", "jacobian_batch"):
+            if args[key] is None:
+                args[key] = getattr(PIPELINE_CONFIG, key)
     main(Config(**args), **controls)

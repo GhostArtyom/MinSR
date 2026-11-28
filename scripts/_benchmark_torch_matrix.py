@@ -404,7 +404,8 @@ def _write_summary(run, summary):
 
 
 def run_matrix(config, param_file, thermal, sweep, warmup, steps, save_tuning, *, separable=False):
-    if param_file is None and config.L == 10 and config.kernel_size == 3 and config.use_sinh:
+    if (param_file is None and config.architecture == "ressum"
+            and config.L == 10 and config.kernel_size == 3 and config.use_sinh):
         param_file = next((ROOT / "params" / filename for depth, channels, filename in PRESETS.values()
                            if (depth, channels) == (config.depth, config.channels)), None)
     checkpoint = workflows._checkpoint(param_file) if param_file is not None else None
