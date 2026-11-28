@@ -101,7 +101,8 @@ def replay(snapshot, device=None):
 
     optimizer = qtx.optimizer.MinSR(state, hamiltonian, solver=solve,
                                    jacobian_batch=snapshot["jacobian_batch"],
-                                   local_energy_observer=observe)
+                                   local_energy_observer=observe,
+                                   energy_spike_guard=snapshot.get("energy_spike_guard", False))
     try:
         update = optimizer.get_step(samples) * config.step_size
     except (FloatingPointError, RuntimeError) as error:

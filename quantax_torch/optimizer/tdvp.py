@@ -11,7 +11,7 @@ def _stack_components(x):
 
 class TDVP:
     def __init__(self, state, hamiltonian, imag_time=True, solver=None, use_kazcmarz=False, *,
-                 local_energy_observer=None):
+                 local_energy_observer=None, energy_spike_guard=False):
         self.state = state
         self.hamiltonian = hamiltonian
         self.imag_time = imag_time
@@ -23,6 +23,7 @@ class TDVP:
         self._last_step = None
         self._use_kazcmarz = use_kazcmarz
         self._local_energy_observer = local_energy_observer
+        self._energy_spike_guard = energy_spike_guard
 
     @property
     def vs_type(self):
@@ -37,7 +38,21 @@ class TDVP:
         unweighted_mean = Eloc.mean()
         if self._local_energy_observer is not None:
             self._local_energy_observer(Eloc, self.energy, self.VarE, unweighted_mean)
-        return (Eloc - unweighted_mean) * (weight / samples.nsamples).sqrt()
+        if self._energy_spike_guard:
+            # A small-weight spike can shift the arithmetic mean far outside the weighted spread.
+            spread = 3 * self.VarE.sqrt()
+            shifted = (unweighted_mean - Emean).abs() > spread
+            center = torch.where(shifted, Emean, unweighted_mean)
+            residual = Eloc - center
+            # Limit a low-weight row's direct influence even if the means agree.
+            limit = spread * samples.nsamples**0.5
+            magnitude = residual.abs()
+            clipped = (weight < 1) & (magnitude > limit)
+            divisor = torch.where(clipped, magnitude, 1.0)
+            residual = residual * torch.where(clipped, limit / divisor, 1.0)
+        else:
+            residual = Eloc - unweighted_mean
+        return residual * (weight / samples.nsamples).sqrt()
 
     def _center_jacobian(self, jac, weight):
         return (jac - jac.mean(dim=0)) * (weight[:, None] / len(weight)).sqrt()

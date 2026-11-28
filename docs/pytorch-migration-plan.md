@@ -1,6 +1,6 @@
 # MinSR 的 PyTorch 移植说明
 
-[`quantax_torch/`](../quantax_torch/) 是本仓库 `quantax` 的 PyTorch 实现。[`examples_torch/`](../examples_torch/) 的普通训练、对称性训练和固定权重测量可独立运行，也可由 `run_pipeline` 串联。原 JAX 入口继续保留。10×10 方格的端到端验收已覆盖 RTX 4070 Ti 和 RTX 5060 Ti，初始权重和验收统计见[完整验收结果](#完整验收结果)。
+[`quantax_torch/`](../quantax_torch/) 是本仓库 `quantax` 的 PyTorch 实现。[`examples_torch/`](../examples_torch/) 的普通训练、对称训练和固定权重测量可独立运行，也可由 `run_pipeline` 串联。原 JAX 入口继续保留。10×10 方格的端到端验收已覆盖 RTX 4070 Ti 和 RTX 5060 Ti，初始权重和验收统计见[完整验收结果](#完整验收结果)。
 
 ## 安装和运行
 
@@ -25,26 +25,28 @@
 | 阶段 | 默认长度 | 对称约束 | `reweight` | 热化 / 交换 | 参数步长 |
 | --- | ---: | --- | ---: | ---: | --- |
 | 普通训练 | 4000 步 | `TotalSz(0)` | 1.0 | 2000 / 200 | 0.001 |
-| 对称性训练 | 2000 步 | `TotalSz(0) + SpinInverse() + C4v()` | 1.0 | 2000 / 200 | 0.001 |
+| 对称训练 | 2000 步 | `TotalSz(0) + SpinInverse() + C4v()` | 1.0 | 2000 / 200 | 0.001 |
 | 测量 | 100 轮 | `TotalSz(0) + SpinInverse() + C4v()` | 2.0 | 10000 / 1000 | — |
 
-普通训练默认随机初始化。使用 CUDA 时，卷积权重直接在 GPU 上生成，初始化和采样各自使用以 `--seed` 设置的生成器。使用 CPU 时，权重在 CPU 上生成。传入 `--initial-weights` 可从指定的 `.eqx` 或 `.pt` 权重起跑，执行全部阶段。已有普通训练最终权重时，用 `FROM_CHECKPOINT` 或 `--from-checkpoint` 直接开始对称性训练。单独运行对称性训练或测量时，用 `examples_torch.train_symm --param-file` 或 `examples_torch.measure --param-file`。测量也可用 `--network-idx` 选择内置网络预设。[对称性训练入口](../examples_torch/train_symm.py) · [测量入口](../examples_torch/measure.py)
+普通训练默认随机初始化。ResSum 在目标设备上生成权重，CUDA 的初始化和采样各自使用以 `--seed` 设置的生成器。传入 `--initial-weights` 可从指定的 ResSum `.eqx` 或 `.pt` 权重起跑，执行全部阶段。已有普通训练最终权重时，用 `FROM_CHECKPOINT` 或 `--from-checkpoint` 直接开始对称训练。单独运行对称训练或测量时，用 `examples_torch.train_symm --param-file` 或 `examples_torch.measure --param-file`。测量也可用 `--network-idx` 选择内置 ResSum 预设。[对称训练入口](../examples_torch/train_symm.py) · [测量入口](../examples_torch/measure.py)
 
-普通训练和对称性训练沿用原版 MinSR 的中心化、伪逆和固定步长。训练遇到非有限值或求解失败时停止。
+普通训练在算术能量均值与重加权均值相差超过 3 个加权标准差时，用重加权均值构造 MinSR 求解右端。重加权因子低于 1 的样本，其求解残差幅度上限为 3 个加权标准差乘以样本数的平方根。训练统计使用原局域能量，两阶段沿用原版的 Jacobian 中心化、伪逆和固定步长。训练遇到非有限值或求解失败时停止。直接构造 `MinSR` 时可传 `energy_spike_guard=True` 启用这两项处理。[故障快照对照](minsr-training-instability.md#普通训练的尖峰修复)
 
 训练入口及流水线可传 `--reweight 2.0`，让训练按 $|\psi|^2$ 采样。默认 `--reweight 1.0` 沿用公开训练示例。对称性短跑可用 `--reweight 2.0 --diagnostics --param-file` 从指定权重开始，采样链会重新热化。两个采样指数使用同一 MinSR 求解流程，固定权重测量使用 2.0。[训练入口](../examples_torch/train_symm.py) · [采样器](../quantax_torch/sampler/metropolis.py)
 
-RTX 4070 Ti 匹配上述体系、网络、样本数和 CUDA 前向配置时，直接使用下表的实测参数。两个训练阶段的宽块 Gram 使用分块 GEMM，流水线的特征分解使用 PyTorch `default`。两个对称阶段的前向批量按轨道成员计，普通采样的 2048 是上限。[实测记录](pytorch-cuda-benchmark.md)
+### CUDA ResSum 批量默认值
 
-| 阶段 | 雅可比样本/批 | 局域能量前向/批 | 采样前向/批 |
+| 阶段 | 采样前向（输入/批） | 局域能量前向（输入/批） | 雅可比样本/批 |
 | --- | ---: | ---: | ---: |
-| 普通训练 | 1000 | 512 | 2048 |
-| 对称性训练 | 125 | 4096 | 1024 |
-| 测量 | — | 4096 | 1024 |
+| 普通训练 | 4096 | 4096 | 1000 |
+| 对称训练 | 4096 | 4096 | 1000 |
+| 测量 | 4096 | 4096 | — |
 
-JAX 和 PyTorch MinSR 均用 `--jacobian-batch` 设置每批求导的样本数。PyTorch 正式运行在首步直接计算。其他 GPU 或网络配置优先读取完全匹配的记录。没有匹配记录时，局域能量用该路径的默认批量，雅可比批量取相近配置或用当前显存估算。符合条件的普通训练仍会在首次执行时短测反向内核，其他配置的宽块 Gram 也可在缓存未命中时短测后端。正式首步的局域能量和 MinSR 遇到可重试的显存不足时，用原样本缩批。首步日志记录实际执行批量。[CUDA 参数选择](../examples_torch/_cuda_tuning.py)
+对称训练和测量的前向输入按轨道成员计。可用 `--projected-forward-batch` 覆盖这两个阶段的采样前向批量。局域能量前向和训练雅可比分别用 `--local-energy-forward-batch` 和 `--jacobian-batch` 覆盖。局域能量默认批量受 `max_parallel` 限制并向下取整到完整轨道。局域能量和雅可比计算遇到显存不足时会用原样本缩批重试。首步日志记录前向上限和实际局域能量及雅可比批量。[RTX 4090 实测耗时](pytorch-cuda-benchmark.md#rtx-4090-实测) · [训练和测量实现](../examples_torch/workflows.py)
 
-普通训练、对称性训练和测量的调优记录分别按 GPU、PyTorch/CUDA 版本、网络、体系、样本数和后端配置匹配。文件默认保存在 `~/.cache/minsr/torch-cuda-tuning/`，设置 `XDG_CACHE_HOME` 后以该目录为根。日志记录使用的 JSON 路径。
+两个训练阶段的中心化和求解使用全部样本。符合条件的宽 Gram 块使用分块 GEMM，特征分解默认使用 PyTorch `default`。
+
+独立调优命令可继续读写历史调优记录，默认目录为 `~/.cache/minsr/torch-cuda-tuning/`，设置 `XDG_CACHE_HOME` 后以该目录为根。正式训练和测量直接使用配置值。[独立调优记录](../examples_torch/_cuda_tuning.py)
 
 可以用独立入口为指定网络和样本数生成调优记录。任选 `train`、`train_symm` 或 `measure`，按阶段配置热化并取一批样本，权重固定。没有匹配的局域能量记录时，独立入口会实测前向候选批量。以下用仓库附带的权重为测量阶段提前调优。省略 `--param-file` 时在 CUDA 上随机初始化，也可以传入自己的检查点。
 
@@ -53,11 +55,13 @@ JAX 和 PyTorch MinSR 均用 `--jacobian-batch` 设置每批求导的样本数�
   --param-file params/square10x10_3064.eqx
 ```
 
-需要比较雅可比和局域能量批量的组合时，用独立的 [CUDA 矩阵基准](../scripts/benchmark_torch_training.py)。默认每组使用固定样本预热 2 次、计时 5 次，再将每阶段最快的两组各用 2 步/轮预热和 10 步/轮计时做完整复测。结果写入 `runs/torch/<system>/<timestamp>/` 下的 `benchmark.log` 和 `summary.json`。加上 `--save-tuning` 时，复测通过的胜者写入自动调优缓存。
+需要比较雅可比和局域能量批量的组合时，用独立的 [CUDA 矩阵基准](../scripts/benchmark_torch_training.py)。默认每组使用固定样本预热 2 次、计时 5 次，再将每阶段最快的两组各用 2 步/轮预热和 10 步/轮计时做完整复测。结果写入 `runs/torch/<system>/<timestamp>/` 下的 `benchmark.log` 和 `summary.json`。加上 `--save-tuning` 时，复测通过的胜者可供独立调优命令读取。
 
 ```bash
 .venv/bin/python -m scripts.benchmark_torch_training --matrix --depth 30 --channels 64 --nsamples 1000 --save-tuning
 ```
+
+ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinSR 的批量，再复测组合。`--warmup` 和 `--steps` 设置初筛次数，完整复测仍使用 2 次预热和 10 次计时。配合 `--save-tuning` 时，脚本会重放一批样本验证记录。RTX 4090 两组网络的实测参数见[批量实测与选择](pytorch-cuda-benchmark.md#rtx-4090-实测)。
 
 对比采样指数时，单独运行训练基准两次，分别传入 `--reweight 1.0` 和 `--reweight 2.0`。用同一个 `--param-file`、随机种子、样本数和批量设置。加上 `--symmetric` 可测投影后的训练。终端逐步输出采样、局域能量、MinSR 和完整更新的耗时，以及能量、中心方差、参数更新范数和重加权有效样本数。耗时中位数排除预热和热化，重加权有效样本数只反映权重集中程度。[训练基准](../scripts/benchmark_torch_training.py)
 
@@ -75,12 +79,12 @@ JAX 和 PyTorch MinSR 均用 `--jacobian-batch` 设置每批求导的样本数�
 
 | 配置 | 用途 |
 | --- | --- |
-| `projected_forward_batch` | 按展开后的对称轨道成员设置采样和局域能量的基础前向批量，受 `max_parallel` 限制。省略时，采样默认用 1024，局域能量可使用预设或缓存。 |
+| `projected_forward_batch` | 按展开后的对称轨道成员设置采样前向批量，受 `max_parallel` 限制。压缩采样按完整轨道向下取整。CUDA ResSum 默认用 4096。 |
 | `local_energy_forward_batch` | 单独固定局域能量的前向批量，按轨道成员计数，须容纳整数个轨道且至多为 `max_parallel`。同时设置 `projected_forward_batch` 时，采样使用自己的批量。 |
 | `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练的专用周期卷积前向。 |
 | `projected_local_energy_graph` | 对称阶段的局域能量整批前向重放。 |
 | `projected_exchange_graph` | 对称阶段的压缩交换提议重放。 |
-| `eigh_backend` | 训练进程的 CUDA 线性代数后端偏好。`default` 采用 PyTorch 默认分派，`cusolver` 和 `magma` 分别优先使用 cuSOLVER 和 MAGMA。省略时沿用进程原设定，日志显示当前偏好。大型 FP64 求解在可用显存偏低时可释放空闲缓存，显式选择 MAGMA 时跳过这一步。 |
+| `eigh_backend` | 训练进程的 CUDA 线性代数后端偏好。省略或传入 `default` 时采用 PyTorch 默认分派，`cusolver` 和 `magma` 分别优先使用 cuSOLVER 和 MAGMA。日志显示当前偏好。大型 FP64 求解在可用显存偏低时可释放空闲缓存，显式选择 MAGMA 时跳过这一步。 |
 
 周期卷积、对称性局域能量重放和压缩交换提议重放在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量复用整批的 CUDA Graph，余数走普通前向。采样链超出单图容量时分组重放。实际路径可查训练日志和测量摘要。[实现改进](implementation-improvements.md#pytorch-实现优化)
 
@@ -101,16 +105,16 @@ PyTorch 环境中的 QuSpin 接口也通过了 4×4 方格的 CPU 检查，覆�
 
 ### 完整验收结果
 
-10×10 方格的 16 通道配置依次执行 2000 步普通训练、1000 步对称性训练和 100 轮固定权重测量。对称性训练和测量各自读取上一阶段的最终权重，PyTorch 各组使用种子 2347。表中每格依次列出 Pauli 总能量和中心方差，训练取末 200 步均值。[权重和日志归档](reproduction-results.md#已完成的复现) · [耗时对比](implementation-improvements.md#jax-与-pytorch-耗时对比)
+10×10 方格的 16 通道配置依次执行 2000 步普通训练、1000 步对称训练和 100 轮固定权重测量。对称训练和测量各自读取上一阶段的最终权重，PyTorch 各组使用种子 2347。表中每格依次列出 Pauli 总能量和中心方差，训练取末 200 步均值。[权重和日志归档](reproduction-results.md#已完成的复现) · [耗时对比](implementation-improvements.md#jax-与-pytorch-耗时对比)
 
-| 设备 | 实现 | 初始权重 | 普通训练 | 对称性训练 | 最终测量 |
+| 设备 | 实现 | 初始权重 | 普通训练 | 对称训练 | 最终测量 |
 | --- | --- | --- | ---: | ---: | ---: |
 | RTX 4070 Ti | JAX | JAX 随机初始化 | −197.61995 / 20.39306 | −198.69231 / 6.21788 | −198.78751226 / 6.20959269 |
 | RTX 4070 Ti | PyTorch | PyTorch 随机初始化 | −197.61237 / 23.40521 | −198.75008 / 6.80532 | −198.80542778 / 5.82108771 |
 | RTX 5060 Ti | JAX | JAX 随机初始化 | −198.08309 / 21.61546 | −198.79243 / 7.52806 | −198.81543814 / 5.23723064 |
 | RTX 5060 Ti | PyTorch | PyTorch CUDA 随机初始化 | −197.79088 / 20.12901 | −198.72981 / 5.55081 | −198.79906050 / 4.94921107 |
 
-两组 PyTorch 运行均通过。普通训练和对称性训练以两组 JAX 结果的区间为准，总能量分别向两端扩展 0.5 和 0.2，中心方差均向两端扩展 30%。最终测量以 RTX 5060 Ti 的 JAX 归档为准，总能量绝对差须在 0.10 以内，中心方差绝对差须在 1.5 以内。
+两组 PyTorch 运行均通过。普通训练和对称训练以两组 JAX 结果的区间为准，总能量分别向两端扩展 0.5 和 0.2，中心方差均向两端扩展 30%。最终测量以 RTX 5060 Ti 的 JAX 归档为准，总能量绝对差须在 0.10 以内，中心方差绝对差须在 1.5 以内。
 
 PyTorch 早期在 CPU 上随机生成初始权重的部分运行曾出现非有限值。固定故障权重和构型后，JAX 和 PyTorch 通用路径也能复现异常更新。表中的 RTX 5060 Ti PyTorch 运行由 PyTorch 在 CUDA 上以种子 2347 生成初始权重。[训练不稳定性排查](minsr-training-instability.md)
 

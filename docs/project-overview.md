@@ -113,7 +113,7 @@ Ising 模型含单自旋翻转项，教程使用 `LocalFlip`。Heisenberg 类模
 | [quantax/optimizer/](../quantax/optimizer/) | TDVP、精确更新、MinSR、实时间演化和线性求解器 |
 | [quantax/utils/](../quantax/utils/) | 自旋编码、数组分片、参数树操作和 `DataTracer` |
 | [tutorials/](../tutorials/) | 5 个讲解模型和接口的 Notebook |
-| [examples/](../examples/) | 较大系统的普通训练、对称性训练和测量脚本 |
+| [examples/](../examples/) | 较大系统的普通训练、对称训练和测量脚本 |
 | [params/](../params/) | 10×10 方格、$J_2/J_1=0.5$ 的 3 组已训练权重 |
 | [data/](../data/) | [`Fig2a.csv`](../data/Fig2a.csv)、[`Fig2b.csv`](../data/Fig2b.csv)、[`Fig2c.csv`](../data/Fig2c.csv)、[`Fig3.csv`](../data/Fig3.csv) 图表数据 |
 | [images/](../images/) | 论文相关示意图和结果图 |
@@ -128,13 +128,13 @@ JAX 负责自动微分、编译和设备计算，Equinox 负责网络模块和�
 environments/py311-jax062/.venv/bin/python -m examples.run_pipeline
 ```
 
-流水线依次执行普通训练、对称性训练和测量，并自动传递各阶段的最终权重。已有第一阶段权重时，可设置配置区的 `FROM_CHECKPOINT` 跳过普通训练；网络设置必须与权重匹配。
+流水线依次执行普通训练、对称训练和测量，并自动传递各阶段的最终权重。已有第一阶段权重时，可设置配置区的 `FROM_CHECKPOINT` 跳过普通训练；网络设置必须与权重匹配。
 
 各阶段在热化开始、每完成 100 次交换提议以及热化结束时写入进度。进度后的两列分别为距上次报告的区间耗时和阶段累计耗时，单位均为秒。
 
 三个阶段脚本单独运行时，都可用命令行临时覆盖各自的配置参数，未指定的参数沿用 [`run_pipeline.py`](../examples/run_pipeline.py) 中的默认值。例如用对应的 JAX 解释器运行 `python -m examples.train --STEPS 1000 --NSAMPLES 2000 --step-size 0.001`。参数名支持大写下划线或小写连字符两种写法，如 `--MAX_PARALLEL` 和 `--max-parallel`。`--use-sinh` 接受 `true` 或 `false`。各脚本的参数列表见 `--help`。
 
-普通训练和对称性训练可用 `--jacobian-batch 1000` 将导数批量的初始上限设为 1000 个样本。对应的流水线配置为 `JACOBIAN_BATCH=1000`，直接调用 MinSR 时使用 `jacobian_batch=1000`。默认值为 `None`，单 GPU 对称性训练按显存余量估算初始批量，普通训练先用整批样本。遇到可重试的显存分配失败时，MinSR 用原样本缩批重试。每次调整都会记入日志，后续训练步沿用成功的批量。初始 Gram 矩阵的尺寸由总样本数决定，分配失败时直接报错。[流水线配置](../examples/run_pipeline.py) · [MinSR 实现](../quantax/optimizer/minsr.py)
+普通训练和对称训练可用 `--jacobian-batch 1000` 将导数批量的初始上限设为 1000 个样本。对应的流水线配置为 `JACOBIAN_BATCH=1000`，直接调用 MinSR 时使用 `jacobian_batch=1000`。默认值为 `None`，单 GPU 对称训练按显存余量估算初始批量，普通训练先用整批样本。遇到可重试的显存分配失败时，MinSR 用原样本缩批重试。每次调整都会记入日志，后续训练步沿用成功的批量。初始 Gram 矩阵的尺寸由总样本数决定，分配失败时直接报错。[流水线配置](../examples/run_pipeline.py) · [MinSR 实现](../quantax/optimizer/minsr.py)
 
 减小导数批量会增加分批次数，可能增加内核调度开销并降低 GPU 利用率。JAX 切换批大小时通常要重新编译，浮点运算也可能产生小幅差异。中心化、Gram 矩阵和求解仍使用全部样本，因此样本数和估计量保持不变。
 
@@ -144,7 +144,7 @@ environments/py311-jax062/.venv/bin/python -m examples.run_pipeline
 
 [train_symm.py](../examples/train_symm.py) 加入 `TotalSz() + SpinInverse() + C4v()` 约束后继续训练。脚本在独立的 `runs/<体系和格点名>/<运行时间>/` 中保存 [`training_symm.log`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_051106/training_symm.log)、[`energy_symm.pdf`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_051106/energy_symm.pdf)、[`VarE_symm.pdf`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_051106/VarE_symm.pdf) 和 [`params_symm_1000.eqx`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_051106/params_symm_1000.eqx)（1000 步示例） 等文件。日志开头记录运行配置和权重来源，随后以与 [`train.py`](../examples/train.py) 相同的格式记录能量、方差、完成步数及耗时，异常时记录堆栈。
 
-单独运行对称性训练时，用对应的 JAX 解释器运行 `python -m examples.train_symm --param-file <权重文件>`，指定第一阶段的 `.eqx` 文件，并确保网络设置与权重匹配。相对路径从当前工作目录解析。
+单独运行对称训练时，用对应的 JAX 解释器运行 `python -m examples.train_symm --param-file <权重文件>`，指定第一阶段的 `.eqx` 文件，并确保网络设置与权重匹配。相对路径从当前工作目录解析。
 
 两个训练脚本每 10 步刷新能量和方差的全程图和滚动图，每 100 步保存权重；最后一步也保存曲线和权重。 [滚动能量图示例](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_030050/energy_rolling.pdf)
 

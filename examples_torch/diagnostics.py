@@ -184,6 +184,7 @@ class StepDiagnostics:
                 "parameter_update": self.parameter_update, "update_applied": update_applied,
                 "local_energy_batch": getattr(self.hamiltonian, "_local_energy_batch", None),
                 "jacobian_batch": None if optimizer is None else optimizer._last_jacobian_batch,
+                "energy_spike_guard": optimizer is not None and optimizer._energy_spike_guard,
                 "metrics": row,
             }
             self._save(snapshot, bool(flags))

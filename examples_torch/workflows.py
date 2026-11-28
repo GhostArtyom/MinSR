@@ -1,5 +1,7 @@
 import csv
 import json
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 
@@ -15,8 +17,12 @@ from quantax_torch.utils import (
     DataTracer, close_run, create_run, log_devices, log_progress, save_training_plots, setup_plot_font,
 )
 from quantax_torch.utils.logger import thermalization_progress
-from ._cuda_tuning import first_cuda_measurement, first_cuda_step
 from .diagnostics import StepDiagnostics
+
+
+_CUDA_JACOBIAN_BATCH = 1000
+_CUDA_LOCAL_ENERGY_BATCH = 4096
+_CUDA_SAMPLING_BATCH = 4096
 
 
 def _periodic_forward_issue(config, device, symmetric):
@@ -63,7 +69,7 @@ def _hamiltonian(config, device, symmetric, inference):
     )
 
 
-def _system(config, symmetric, checkpoint=None):
+def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
     device = torch.device(config.device)
     if device.type == "cuda":
         if not torch.cuda.is_available():
@@ -73,12 +79,18 @@ def _system(config, symmetric, checkpoint=None):
     qtx.set_random_seed(config.seed)
     qtx.sites.Square(config.L)
     inference = _cuda_inference(config, device, symmetric)
-    hamiltonian = _hamiltonian(config, device, symmetric, inference)
     symm = qtx.symmetry.TotalSz()
     if symmetric:
         symm += qtx.symmetry.SpinInverse() + qtx.symmetry.C4v()
     if config.local_energy_forward_batch is not None and config.local_energy_forward_batch % symm.nsymm:
         raise ValueError(f"local_energy_forward_batch must be a multiple of the orbit size {symm.nsymm}.")
+    if local_energy_default is not None and device.type == "cuda" and config.local_energy_forward_batch is None:
+        limit = min(config.max_parallel, local_energy_default)
+        batch = limit - limit % symm.nsymm
+        if batch < symm.nsymm:
+            raise ValueError("max_parallel must fit at least one symmetry orbit.")
+        config = replace(config, local_energy_forward_batch=batch)
+    hamiltonian = _hamiltonian(config, device, symmetric, inference)
     if device.type == "cuda" and checkpoint is None:
         # Keep initialization draws from advancing the sampler's generator.
         generator = torch.Generator(device=device).manual_seed(config.seed)
@@ -88,9 +100,9 @@ def _system(config, symmetric, checkpoint=None):
     if device.type == "cuda" and not symmetric:
         net.to(memory_format=torch.channels_last)
     if symmetric and device.type == "cuda":
-        inference_batch = config.projected_forward_batch or max(1024, symm.nsymm)
+        inference_batch = config.projected_forward_batch or max(_CUDA_SAMPLING_BATCH, symm.nsymm)
     else:
-        inference_batch = 2048 if inference is not None else None
+        inference_batch = _CUDA_SAMPLING_BATCH if inference is not None else None
     state = qtx.state.Variational(
         net, symm=symm, max_parallel=config.max_parallel, device=device, inference_batch=inference_batch,
         inference_fn=inference,
@@ -103,6 +115,38 @@ def _system(config, symmetric, checkpoint=None):
             if network is not None and network != config.network:
                 raise ValueError(f"Checkpoint network {network} does not match {config.network}.")
     return hamiltonian, state
+
+
+@torch.no_grad()
+def _retry_local_energy(state, hamiltonian, evaluate, samples, logger):
+    batch = getattr(hamiltonian, "_fixed_forward_batch", None)
+    if state.device.type != "cuda" or batch is None:
+        return evaluate(samples)
+
+    initial = batch
+    previous_batch = hamiltonian._local_energy_batch
+    maximum = state._maximum.clone()
+    try:
+        while True:
+            try:
+                return evaluate(samples)
+            except torch.cuda.OutOfMemoryError:
+                if batch == state.nsymm:
+                    raise
+            batch = max(1, batch // state.nsymm // 2) * state.nsymm
+            logger.warning(f"CUDA local energy out of memory. Retrying with {batch} inputs/batch.")
+            hamiltonian._fixed_forward_batch = batch
+            if hamiltonian._local_energy_workspaces is not None:
+                hamiltonian._local_energy_workspaces.clear()
+            state._maximum.copy_(maximum)
+            torch.cuda.empty_cache()
+    except BaseException:
+        hamiltonian._fixed_forward_batch = initial
+        hamiltonian._local_energy_batch = previous_batch
+        if hamiltonian._local_energy_workspaces is not None:
+            hamiltonian._local_energy_workspaces.clear()
+        state._maximum.copy_(maximum)
+        raise
 
 
 def _checkpoint(path):
@@ -176,7 +220,9 @@ def _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer=None)
         else:
             reason = _local_energy_graph_issue(config, state.inference_fn)
             detail = f" ({reason})" if reason is not None else ""
-            batch = config.local_energy_forward_batch
+            batch = getattr(hamiltonian, "_local_energy_batch", None)
+            if batch is not None:
+                batch *= state.nsymm
             size = f" | {batch} orbit members/batch" if batch is not None else ""
             logger.info(f"CUDA local energy: eager{detail}{size}")
     elif (batch := getattr(hamiltonian, "_local_energy_batch", None)) is not None:
@@ -197,26 +243,32 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
     start = perf_counter()
     run, logger, handler = create_run(config.output_dir, config.system, f"minsr.torch.train{suffix}",
                                       log_file=f"training{suffix}.log")
-    if config.diagnostics:
-        print(f"Stage log: {run / f'training{suffix}.log'}", flush=True)
+    print(f"Stage log: {run / f'training{suffix}.log'}", flush=True)
     previous_backend = None
     try:
-        hamiltonian, state = _system(config, symmetric, checkpoint)
-        if state.device.type == "cuda" and config.eigh_backend is not None:
+        hamiltonian, state = _system(config, symmetric, checkpoint, local_energy_default=_CUDA_LOCAL_ENERGY_BATCH)
+        cuda = state.device.type == "cuda"
+        if cuda:
             previous_backend = torch.backends.cuda.preferred_linalg_library()
-            torch.backends.cuda.preferred_linalg_library(config.eigh_backend)
+            torch.backends.cuda.preferred_linalg_library(config.eigh_backend or "default")
         reweight = config.training_reweight
         _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, checkpoint)
-        if state.device.type == "cuda":
+        if cuda:
             logger.info(f"CUDA eigensolver: {torch.backends.cuda.preferred_linalg_library().name}")
-        logger.info(f"Step size: {config.step_size:g} | Jacobian batch={config.jacobian_batch or 'auto'}")
+        jacobian_batch = config.jacobian_batch
+        if jacobian_batch is None and cuda:
+            jacobian_batch = _CUDA_JACOBIAN_BATCH
+        logger.info(f"Step size: {config.step_size:g} | Jacobian batch={jacobian_batch or 'full'}")
+        if not symmetric:
+            logger.info("MinSR guards the energy center and caps extreme low-weight residuals.")
         diagnostics = None
         if config.diagnostics:
             diagnostics = StepDiagnostics(config, state, hamiltonian, run, f"train{suffix}", logger, diagnostics_file)
         optimizer = qtx.optimizer.MinSR(
-            state, hamiltonian, jacobian_batch=config.jacobian_batch, logger=logger,
+            state, hamiltonian, jacobian_batch=jacobian_batch, logger=logger, tune_cuda_backends=False,
             solver=None if diagnostics is None else diagnostics.solve,
             local_energy_observer=None if diagnostics is None else diagnostics.record_energy,
+            energy_spike_guard=not symmetric,
         )
         setup_plot_font()
         sampler = _sampler(config, state, reweight, thermal, sweep, thermalization_progress(logger, start))
@@ -225,7 +277,6 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
         baseline = -199.0859 if (config.L, config.J1, config.J2) == (10, 1.0, 0.5) else None
         if symmetric:
             title += " (symm)"
-        tune = state.device.type == "cuda" and torch.version.cuda is not None
         for n in range(1, steps + 1):
             step_start = perf_counter()
             if diagnostics is not None:
@@ -234,10 +285,8 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
                 samples = sampler.sweep()
                 if diagnostics is not None:
                     diagnostics.record_samples(samples)
-                if tune and n == 1:
-                    update = first_cuda_step(config, optimizer, samples, symmetric, logger)
-                else:
-                    update = optimizer.get_step(samples)
+                energy_rhs = _retry_local_energy(state, hamiltonian, optimizer.get_Ebar, samples, logger)
+                update = optimizer._step_with_retry(samples, energy_rhs)
                 scaled_step = update * config.step_size
                 if diagnostics is not None:
                     diagnostics.record_update(scaled_step)
@@ -284,10 +333,9 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
     thermal, sweep = config.sampling(thermal_steps, sweep_steps, measurement=True)
     start = perf_counter()
     run, logger, handler = create_run(config.output_dir, config.system, "minsr.torch.measure", "measurement.log")
-    if config.diagnostics:
-        print(f"Stage log: {run / 'measurement.log'}", flush=True)
+    print(f"Stage log: {run / 'measurement.log'}", flush=True)
     try:
-        hamiltonian, state = _system(config, True, checkpoint)
+        hamiltonian, state = _system(config, True, checkpoint, local_energy_default=_CUDA_LOCAL_ENERGY_BATCH)
         _header(logger, config, state, steps, thermal, sweep, True, 2.0, checkpoint)
         diagnostics = None
         expectation_options = {}
@@ -295,7 +343,7 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
             diagnostics = StepDiagnostics(config, state, hamiltonian, run, "measure", logger, diagnostics_file)
             expectation_options["local_energy_observer"] = diagnostics.record_energy
         sampler = _sampler(config, state, 2.0, thermal, sweep, thermalization_progress(logger, start))
-        tune = getattr(hamiltonian, "_tune_local_energy", False)
+        evaluate = partial(hamiltonian.expectation, state, return_var=True, **expectation_options)
         fields = ["step", "energy", "second_moment", "mean_energy", "mean_variance", "step_seconds", "elapsed_seconds"]
         sum_energy = 0.0
         sum_second = 0.0
@@ -311,12 +359,7 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
                     samples = sampler.sweep()
                     if diagnostics is not None:
                         diagnostics.record_samples(samples)
-                    if tune and i == 1:
-                        energy, second = first_cuda_measurement(
-                            config, state, hamiltonian, samples, logger, **expectation_options,
-                        )
-                    else:
-                        energy, second = hamiltonian.expectation(state, samples, return_var=True, **expectation_options)
+                    energy, second = _retry_local_energy(state, hamiltonian, evaluate, samples, logger)
                 except Exception as error:
                     if diagnostics is not None:
                         diagnostics.finish(error=error)

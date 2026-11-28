@@ -1,4 +1,4 @@
-"""Persist CUDA performance choices across training and measurement runs."""
+"""Persist CUDA performance measurements from explicit tuning commands."""
 
 import hashlib
 import json
@@ -9,27 +9,6 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import torch
-
-
-_RTX_4070_TI_BATCHES = {
-    "train": (1000, 512),
-    "train_symm": (125, 4096),
-    "measure": (None, 4096),
-}
-
-
-def _batch_preset(key):
-    stage = key["stage"]
-    if (key["gpu"][0] == "NVIDIA GeForce RTX 4070 Ti"
-            and key["system"] == [10, 1.0, 0.5]
-            and key["network"] == {"depth": 30, "channels": 64, "kernel_size": 3, "use_sinh": True}
-            and key["samples"] == 1000 and key["max_parallel"] == 32768
-            and key["dtype"] == "torch.float64" and key["parameter_dtype"] == "torch.float32"
-            and key["forward_batch"] is None
-            and key["inference"] == [True, 2048 if stage == "train" else 1024]
-            and (stage == "train" or (key["local_energy_graph"] and key["exchange_graph"]))):
-        return _RTX_4070_TI_BATCHES[stage]
-    return None
 
 
 def _cache_file(config, state, device, stage):
@@ -181,13 +160,12 @@ def _evaluate_local_energy(state, hamiltonian, samples, evaluate, batch, logger,
 
 
 @torch.no_grad()
-def first_cuda_step(config, optimizer, samples, symmetric, logger, *, benchmark=False):
-    """Select and verify the batch while computing the first training update."""
+def tune_cuda_step(config, optimizer, samples, symmetric, logger, *, benchmark=False):
+    """Select or replay a measured batch in a tuning or verification command."""
     state, hamiltonian = optimizer.state, optimizer.hamiltonian
     device = samples.spins.device
     path, key = _cache_file(config, state, device, "train_symm" if symmetric else "train")
-    preset = None if benchmark else _batch_preset(key)
-    record = _read_record(path, key) if preset is None else {}
+    record = _read_record(path, key)
     saved_batch = record.get("jacobian_batch")
     if type(saved_batch) is not int or not 1 <= saved_batch <= len(samples.spins):
         saved_batch = None
@@ -200,20 +178,12 @@ def first_cuda_step(config, optimizer, samples, symmetric, logger, *, benchmark=
                 optimizer._gram_backend_choices[device, torch.Size((len(samples.spins), int(width)))] = backend
 
     local_batch = record.get("local_energy_batch")
-    if preset is not None:
-        optimizer._default_gram_backend = "tiled GEMM"
-        local_batch = preset[1] // state.nsymm
-        if hamiltonian._tune_local_energy:
-            logger.info(f"CUDA local-energy preset: {preset[1]} inputs/batch")
     Ebar = _evaluate_local_energy(state, hamiltonian, samples, optimizer.get_Ebar,
                                  local_batch, logger, benchmark=benchmark)
 
     manual_batch = optimizer.jacobian_batch
     if manual_batch is not None:
         batch = manual_batch
-    elif preset is not None:
-        batch = preset[0]
-        logger.info(f"CUDA Jacobian batch preset: {batch}")
     elif saved_batch is None:
         batch = _initial_batch(optimizer, samples, path, key, logger)
     else:
@@ -222,9 +192,6 @@ def first_cuda_step(config, optimizer, samples, symmetric, logger, *, benchmark=
     optimizer.jacobian_batch = batch
     cache_limit = optimizer._cache_limit
     update = optimizer._step_with_retry(samples, Ebar)
-    if preset is not None:
-        return update
-
     # Keep the tuned Jacobian batch on disk after an OOM fallback.
     verified = (manual_batch is None and saved_batch is None and batch == optimizer._last_jacobian_batch
                 and cache_limit == optimizer._cache_limit and bool(update.isfinite().all()))
@@ -242,15 +209,9 @@ def first_cuda_step(config, optimizer, samples, symmetric, logger, *, benchmark=
     return update
 
 
-def first_cuda_measurement(config, state, hamiltonian, samples, logger, *, benchmark=False,
-                           **expectation_options):
+def tune_cuda_measurement(config, state, hamiltonian, samples, logger, *, benchmark=False):
     path, key = _cache_file(config, state, samples.spins.device, "measure")
-    evaluate = partial(hamiltonian.expectation, state, return_var=True, **expectation_options)
-    preset = None if benchmark else _batch_preset(key)
-    if preset is not None:
-        logger.info(f"CUDA local-energy preset: {preset[1]} orbit members/batch")
-        return _evaluate_local_energy(state, hamiltonian, samples, evaluate, preset[1] // state.nsymm, logger,
-                                      benchmark=False)
+    evaluate = partial(hamiltonian.expectation, state, return_var=True)
     record = _read_record(path, key)
     saved_batch = record.get("local_energy_batch")
     result = _evaluate_local_energy(state, hamiltonian, samples, evaluate, saved_batch, logger, benchmark=benchmark)

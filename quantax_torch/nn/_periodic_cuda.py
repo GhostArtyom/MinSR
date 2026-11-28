@@ -14,19 +14,30 @@ from .sum_nets import ResBlock
 
 
 @triton.jit
+def _conv_positions(tap, lattice, row, col, H: tl.constexpr, WIDE: tl.constexpr,
+                    C: tl.constexpr, KW: tl.constexpr, TOP: tl.constexpr, LEFT: tl.constexpr):
+    h = (row + tap // KW + (H - TOP % H)) % H
+    w = (col + tap % KW + (WIDE - LEFT % WIDE)) % WIDE
+    return ((lattice * H + h) * WIDE + w) * C
+
+
+@triton.jit
+def _conv_channels(X, W, acc, pos, out, tap, tile, valid_site, valid_out, C: tl.constexpr):
+    channel = tile * 16 + tl.arange(0, 16)
+    valid_channel = channel < C if C % 16 else tl.full((16,), True, tl.int1)
+    values = tl.load(X + pos[:, None] + channel[None, :], valid_site[:, None] & valid_channel[None, :], 0)
+    weights = tl.load(W + (tap * C + channel[:, None]) * C + out[None, :],
+                      valid_channel[:, None] & valid_out[None, :], 0)
+    return tl.dot(values, weights, acc, input_precision="ieee")
+
+
+@triton.jit
 def _conv_tap(X, W, acc, site, out, lattice, row, col, npositions, k, valid_out,
               H: tl.constexpr, WIDE: tl.constexpr, C: tl.constexpr,
               KW: tl.constexpr, TOP: tl.constexpr, LEFT: tl.constexpr, tiles: tl.constexpr):
     tap = k // tiles
-    channel = k % tiles * 16 + tl.arange(0, 16)
-    h = (row + tap // KW + (H - TOP % H)) % H
-    w = (col + tap % KW + (WIDE - LEFT % WIDE)) % WIDE
-    pos = ((lattice * H + h) * WIDE + w) * C
-    valid_channel = channel < C if C % 16 else tl.full((16,), True, tl.int1)
-    values = tl.load(X + pos[:, None] + channel[None, :], (site[:, None] < npositions) & valid_channel[None, :], 0)
-    weights = tl.load(W + (tap * C + channel[:, None]) * C + out[None, :],
-                      valid_channel[:, None] & valid_out[None, :], 0)
-    return tl.dot(values, weights, acc, input_precision="ieee")
+    pos = _conv_positions(tap, lattice, row, col, H, WIDE, C, KW, TOP, LEFT)
+    return _conv_channels(X, W, acc, pos, out, tap, k % tiles, site < npositions, valid_out, C)
 
 
 @triton.jit
@@ -55,9 +66,15 @@ def _periodic_conv(X, W, B, Y, RES, Y_NEXT, next_scale, COUNT, start, npositions
         tiles: tl.constexpr = (C + 15) // 16
         valid_out = out < C if C % BN else tl.full((BN,), True, tl.int1)
         acc = tl.full((64, BN), 0, tl.float32)
-        # Specialize the short masked tiles of a 2×2 kernel. Regular channel
-        # tiles and larger kernels benchmarked better with the runtime loop.
-        if KH == 2 and KW == 2 and C > 16 and C < 32:
+        if C == 64 and KH == 3 and KW == 3:
+            # Reuse the wrapped site offsets across channel tiles while
+            # retaining the original tap order and IEEE FP32 accumulation.
+            for tap in range(KH * KW):
+                pos = _conv_positions(tap, lattice, row, col, H, WIDE, C, KW, TOP, LEFT)
+                for tile in tl.range(tiles, loop_unroll_factor=1):
+                    acc = _conv_channels(X, W, acc, pos, out, tap, tile, site < npositions, valid_out, C)
+        elif KH == 2 and KW == 2 and C > 16 and C < 32:
+            # Specialize the short masked tiles of a 2×2 kernel.
             for k in tl.static_range(KH * KW * tiles):
                 acc = _conv_tap(X, W, acc, site, out, lattice, row, col, npositions, k,
                                 valid_out, H, WIDE, C, KW, TOP, LEFT, tiles)

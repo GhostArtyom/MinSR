@@ -13,6 +13,7 @@ from ._res_sum import batched_res_sum_vjp
 from .solver import minsr_pinv_eig
 from .tdvp import TDVP, _stack_components
 from ..nn import Sequential
+from ..nn._cuda_support import periodic_cuda_issue
 from ..sampler import Samples
 
 
@@ -86,12 +87,18 @@ class MinSR(TDVP):
     derivative batch. When omitted, CUDA chooses it from allocator headroom
     and estimated temporary storage. Gram construction and the solve use
     all samples in double precision.
+
+    ``energy_spike_guard`` centers the right-hand side at the reweighted
+    mean when the two energy means differ by more than three weighted
+    standard deviations. It limits below-average-weight energy residuals
+    to three weighted standard deviations times the square root of the
+    sample count.
     """
 
     def __init__(self, state, hamiltonian, solver=None, *, jacobian_batch=None, process_group=None, logger=None,
-                 local_energy_observer=None):
+                 local_energy_observer=None, tune_cuda_backends=True, energy_spike_guard=False):
         super().__init__(state, hamiltonian, solver=minsr_pinv_eig() if solver is None else solver,
-                         local_energy_observer=local_energy_observer)
+                         local_energy_observer=local_energy_observer, energy_spike_guard=energy_spike_guard)
         if self.vs_type == 1:
             raise ValueError("MinSR does not support non-holomorphic complex parameters.")
         if jacobian_batch is not None:
@@ -110,7 +117,8 @@ class MinSR(TDVP):
         self._vjp_backend_choices = {}
         self._gram_backends = set()
         self._gram_backend_choices = {}
-        self._default_gram_backend = None
+        self._tune_cuda_backends = tune_cuda_backends
+        self._default_gram_backend = None if tune_cuda_backends else "tiled GEMM"
         self._last_cache_plan = (None, None)
         self._cache_limit = None
         self._jacobian_batch_limit = None
@@ -161,7 +169,6 @@ class MinSR(TDVP):
     @torch.no_grad()
     def _prepare(self, spins):
         """Save only the inputs to the parameter blocks and the final output cotangents."""
-        self.state._raw(spins[:1])
         inputs = self.state._inputs(spins)
         shapes = [x.shape[1:-1] for x in inputs]
         positions = []
@@ -213,7 +220,7 @@ class MinSR(TDVP):
     def _block_vjp(self, block, x, delta_real, delta_imag, propagate):
         if delta_imag is None and not self._complex_params:
             result = batched_res_sum_vjp(block, x, delta_real, propagate, self.state.max_parallel,
-                                         self._vjp_backend_choices)
+                                         self._vjp_backend_choices, tune_backend=self._tune_cuda_backends)
             if result is not None:
                 jac, upstream, periodic = result
                 self._vjp_backends.add("periodic" if periodic else "unfold")
@@ -285,11 +292,29 @@ class MinSR(TDVP):
         for i, jac in self._native_jacobian_blocks(spins):
             yield i, jac.to(self._derivative_dtype)
 
-    def _normalized_block(self, jac, weight):
+    def _normalized_block(self, jac, weight, *, with_mean=False):
+        if (type(self) is MinSR and self.vs_type == 0 and self._derivative_dtype == torch.float64
+                and jac.is_cuda and jac.dtype in (torch.float32, torch.float64) and jac.is_contiguous()
+                and 512 <= len(jac) <= 1024 and jac.shape[1] >= 4096 and not jac.is_neg()
+                and weight.dtype == torch.float64 and weight.is_contiguous() and not weight.is_neg()
+                and not torch.are_deterministic_algorithms_enabled()
+                and not (torch.is_grad_enabled() and (jac.requires_grad or weight.requires_grad))
+                and periodic_cuda_issue(jac.device) is None):
+            from triton.errors import TritonError
+
+            from ._cuda_center import center_jacobian
+
+            try:
+                return center_jacobian(jac, weight, with_mean)
+            except TritonError:
+                pass
         jac = jac.to(self._derivative_dtype)
+        if with_mean:
+            mean = (jac * weight[:, None]).mean(dim=0)
         weight = weight.to(jac.real.dtype)
         centered = self._center_jacobian(jac, weight)
-        return _stack_components(centered) if self.vs_type == 2 else centered
+        block = _stack_components(centered) if self.vs_type == 2 else centered
+        return (block, mean) if with_mean else block
 
     def get_Tmat(self, samples, *, _blocks=None, _native_cache=False, _retain_before=None):
         size = samples.nsamples * (2 if self.vs_type == 2 else 1)
@@ -310,11 +335,18 @@ class MinSR(TDVP):
         mirror = False
         lower_only = False
         blocks = self._native_jacobian_blocks if _native_cache else self.jacobian_blocks
+        weight = samples.reweight_factor
         for i, raw in blocks(samples.spins):
-            jac = raw.to(self._derivative_dtype)
-            means.append((jac * samples.reweight_factor[:, None]).mean(dim=0))
-            if i % world == rank:
-                block = self._normalized_block(jac, samples.reweight_factor)
+            owned = i % world == rank
+            if owned and type(self) is MinSR:
+                block, mean = self._normalized_block(raw, weight, with_mean=True)
+            else:
+                jac = raw.to(self._derivative_dtype)
+                mean = (jac * weight[:, None]).mean(dim=0)
+                if owned:
+                    block = self._normalized_block(jac, weight)
+            means.append(mean)
+            if owned:
                 wide = block.shape[1] >= 4096
                 if tune and len(means) == 1 and wide:
                     backend = self._default_gram_backend
@@ -428,6 +460,7 @@ class MinSR(TDVP):
         samples = self._gather_samples(samples)
         return self._step_with_retry(samples, self.get_Ebar(samples))
 
+    @torch.no_grad()
     def _step_with_retry(self, samples, Ebar):
         if self.state.device.type != "cuda" or self.process_group is not None:
             return self._step_from_energy(samples, Ebar)

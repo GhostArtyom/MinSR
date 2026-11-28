@@ -89,6 +89,7 @@ def check(reference):
                 rtol = 2e-5 if name == "step" else 1e-5
                 np.testing.assert_allclose(actual, expected[name], rtol=rtol, atol=atol, err_msg=name)
                 print(f"{name}: max absolute difference {np.max(np.abs(actual - expected[name])):.3g}")
+    check_energy_centering(state, hamiltonian, samples)
     state.update(1e-3 * step)
     # JAX rounds the update to the parameter dtype before applying it.
     params = next(state.parameters())
@@ -105,6 +106,31 @@ def check(reference):
     assert "quspin" not in sys.modules
     print("CPU MinSR, exchange sampling and local energies passed without QuSpin.")
     check_gram_precision("cpu")
+
+
+def check_energy_centering(state, hamiltonian, samples):
+    import torch
+    import quantax_torch as qtx
+
+    local = torch.tensor([-4.0, -2.0, -1e8], dtype=state.dtype)
+    weights = torch.tensor([1.0, 2.0, 1e-13], dtype=state.dtype)
+    weighted = qtx.sampler.Samples(samples.spins[:3], samples.wave_function[:3], weights / weights.mean())
+    uniform = qtx.sampler.Samples(weighted.spins, weighted.wave_function, reweight=2.0)
+    reference = qtx.optimizer.MinSR(state, hamiltonian)
+    fixed = qtx.optimizer.MinSR(state, hamiltonian, energy_spike_guard=True)
+    with patch.object(hamiltonian, "Oloc", return_value=local):
+        original_rhs = reference.get_Ebar(weighted)
+        fixed_rhs = fixed.get_Ebar(weighted)
+        torch.testing.assert_close(fixed.energy, reference.energy, rtol=0, atol=0)
+        torch.testing.assert_close(fixed.VarE, reference.VarE, rtol=0, atol=0)
+        assert original_rhs[:2].abs().min() > 1e7
+        assert fixed_rhs[:2].abs().max() < 1
+        limit = 3 * fixed.VarE.sqrt() * weighted.nsamples**0.5
+        torch.testing.assert_close(fixed_rhs[2], -limit * (weighted.reweight_factor[2] / weighted.nsamples).sqrt())
+        torch.testing.assert_close(fixed.get_Ebar(uniform), reference.get_Ebar(uniform), rtol=0, atol=0)
+    with patch.object(hamiltonian, "Oloc", return_value=local.new_tensor([-4.0, -2.0, -5.0])):
+        torch.testing.assert_close(fixed.get_Ebar(weighted), reference.get_Ebar(weighted), rtol=0, atol=0)
+    print("MinSR energy spike guard isolates a small-weight outlier and preserves ordinary updates.")
 
 
 def check_gram_precision(device):
@@ -224,11 +250,36 @@ def check_cuda_fast_paths():
     if issue is not None:
         print(f"Periodic inference checks skipped: {issue}.")
         return
+    check_cuda_center_jacobian()
     check_periodic_dispatch()
     check_periodic_forward()
     check_projected_local_energy_replay()
     check_projected_exchange_replay()
     check_projected_vjp()
+
+
+def check_cuda_center_jacobian():
+    import torch
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+    from quantax_torch.optimizer import minsr
+    from quantax_torch.optimizer._cuda_center import center_jacobian
+
+    hamiltonian, state = _system(Config(L=4), False)
+    optimizer = minsr.MinSR(state, hamiltonian)
+    jac = torch.randn(513, 4101, device=state.device)
+    weight = torch.linspace(0.0, 2.0, len(jac), device=state.device, dtype=torch.float64)
+    for raw in (jac, jac.double()):
+        with patch.object(minsr, "periodic_cuda_issue", return_value="disabled for comparison"):
+            reference = optimizer._normalized_block(raw, weight, with_mean=True)
+        with patch("quantax_torch.optimizer._cuda_center.center_jacobian", wraps=center_jacobian) as launch:
+            actual = optimizer._normalized_block(raw, weight, with_mean=True)
+            adjoint_block = optimizer._normalized_block(raw, weight)
+            assert launch.call_count == 2
+        torch.testing.assert_close(actual, reference, rtol=1e-12, atol=1e-14)
+        torch.testing.assert_close(adjoint_block, actual[0], rtol=0, atol=0)
+        assert actual[0].dtype == actual[1].dtype == torch.float64
+    print("Fused CUDA centering agrees with FP64 PyTorch for weighted and unweighted reductions.")
 
 
 def check_periodic_dispatch():
@@ -284,11 +335,11 @@ def check_periodic_forward():
     import quantax_torch as qtx
     from examples_torch.run_pipeline import Config
     from examples_torch.workflows import _system
-    from quantax_torch.nn._periodic_cuda import _finish_res_sum
+    from quantax_torch.nn._periodic_cuda import _finish_res_sum, counted_res_sum_forward, res_sum_forward
 
     # Baseline, even padding with a channel tail, wide channels, and a kernel
     # that wraps a small lattice more than once. Exercise both output activations.
-    for channels, kernel, use_sinh in ((16, 3, True), (19, 2, True), (67, 1, True), (1, 11, False)):
+    for channels, kernel, use_sinh in ((16, 3, True), (19, 2, True), (64, 3, True), (67, 1, True), (1, 11, False)):
         config = Config(L=4, depth=4, channels=channels, kernel_size=kernel, use_sinh=use_sinh,
                         projected_forward_batch=64)
         hamiltonian, state = _system(config, True)
@@ -307,6 +358,17 @@ def check_periodic_forward():
             if iteration == 0:
                 state.update(update, rescale=False)
                 reference.update(update, rescale=False)
+        if channels == 64:
+            (orbits,) = state._inputs(spins)
+            inputs = orbits.flatten(0, 1)
+            count = torch.tensor(5, dtype=torch.int32, device=state.device)
+            net = state.ansatz[0]
+            active = 3 * state.nsymm
+            with torch.no_grad():
+                actual = counted_res_sum_forward(net, inputs, count, 2, state.nsymm)
+                expected = res_sum_forward(net, inputs[:active])
+            torch.testing.assert_close(actual[:active], expected, rtol=0, atol=0)
+            assert torch.count_nonzero(actual[active:]) == 0
 
     # Nonuniform site weights detect an incorrect traversal of channels-last features.
     _, state = _system(Config(L=4, depth=4, channels=16), True)
@@ -366,8 +428,12 @@ def check_projected_exchange_replay():
     conv = state.ansatz[0][1].conv1
     conv.weight = torch.nn.Parameter(conv.weight.detach() + 1e-3)
     _check_exchange_sweep(eager, captured)
-    state.inference_batch = 96
-    _check_exchange_sweep(eager, captured)
+    for inputs in (96, 4096):
+        graph = captured._cuda_graph
+        state.inference_batch = inputs
+        _check_exchange_sweep(eager, captured)
+        assert captured._cuda_graph is not graph
+        assert captured._compact_key[0] * state.nsymm == inputs
     state.inference_fn = None
     _check_exchange_sweep(eager, captured)
     assert captured._cuda_graph is None

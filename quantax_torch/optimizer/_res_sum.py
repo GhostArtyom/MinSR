@@ -108,7 +108,7 @@ def _prefer_periodic(block, x, delta, propagate, weight_grad):
     return timings[1] < 0.95 * timings[0]
 
 
-def batched_res_sum_vjp(block, x, delta, propagate, max_parallel, backend_choices):
+def batched_res_sum_vjp(block, x, delta, propagate, max_parallel, backend_choices, *, tune_backend=True):
     if (
         x.device.type != "cuda" or x.ndim != 5 or not 1 <= x.shape[1] <= 16 or x.dtype != torch.float32
         or type(block) is not Sequential or not len(block) or not _unhooked(block)
@@ -150,7 +150,7 @@ def batched_res_sum_vjp(block, x, delta, propagate, max_parallel, backend_choice
                 if choice is None and orbit == 1:
                     if torch.are_deterministic_algorithms_enabled() or torch.cuda.is_current_stream_capturing():
                         choice = False
-                    else:
+                    elif tune_backend:
                         choice = _prefer_periodic(block, x[:batch, 0], delta[:batch, 0], propagate,
                                                   periodic_weight_grad)
                         backend_choices[key] = choice

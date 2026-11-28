@@ -19,16 +19,18 @@ def main():
     add_sampling_options(parser)
     parser.add_argument("--symmetric", action="store_true")
     parser.add_argument("--matrix", action="store_true", help="Compare batch combinations for all three CUDA stages.")
-    parser.add_argument("--save-tuning", action="store_true", help="Save verified matrix winners to the CUDA cache.")
+    parser.add_argument("--separable", action="store_true",
+                        help="Screen batch sizes one component at a time before full-step matrix validation.")
+    parser.add_argument("--save-tuning", action="store_true", help="Save verified matrix winners for tuning commands.")
     parser.add_argument("--reweight", type=float, choices=(1.0, 2.0),
                         help="Sampling exponent for an individual training benchmark. Default: 1.0.")
     parser.add_argument("--param-file", type=Path)
     parser.add_argument("--steps", type=int, default=5, help="Measured training steps (after warmup).")
     parser.add_argument("--warmup", type=int, default=2, help="Training steps excluded from the medians.")
     args = vars(parser.parse_args())
-    symmetric, matrix, save_tuning, reweight, param_file, steps, warmup, thermal, sweep = (
-        args.pop(k) for k in ("symmetric", "matrix", "save_tuning", "reweight", "param_file", "steps", "warmup",
-                              "thermal_steps", "sweep_steps")
+    symmetric, matrix, separable, save_tuning, reweight, param_file, steps, warmup, thermal, sweep = (
+        args.pop(k) for k in ("symmetric", "matrix", "separable", "save_tuning", "reweight", "param_file", "steps",
+                              "warmup", "thermal_steps", "sweep_steps")
     )
     if steps < 1 or warmup < 1:
         parser.error("--steps and --warmup must be positive")
@@ -46,9 +48,9 @@ def main():
             parser.error("--matrix sets the stages, batch sizes and eigensolver itself")
         from ._benchmark_torch_matrix import run_matrix
 
-        return run_matrix(config, param_file, thermal, sweep, warmup, steps, save_tuning)
-    if save_tuning:
-        parser.error("--save-tuning requires --matrix")
+        return run_matrix(config, param_file, thermal, sweep, warmup, steps, save_tuning, separable=separable)
+    if separable or save_tuning:
+        parser.error("--separable and --save-tuning require --matrix")
     from scripts._benchmark_cuda_memory import finish_cuda_step, start_cuda_step
 
     thermal, sweep = config.sampling(thermal, sweep)

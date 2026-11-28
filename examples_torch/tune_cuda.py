@@ -22,7 +22,7 @@ def main():
     import quantax_torch as qtx
     from quantax_torch.utils import close_run, create_run
     from quantax_torch.utils.logger import thermalization_progress
-    from ._cuda_tuning import first_cuda_measurement, first_cuda_step
+    from ._cuda_tuning import tune_cuda_measurement, tune_cuda_step
     from .workflows import _checkpoint, _header, _log_cuda_paths, _sampler, _system
 
     config = Config(**args)
@@ -46,10 +46,10 @@ def main():
         samples = sampler.sweep()
         optimizer = None
         if measurement:
-            first_cuda_measurement(config, state, hamiltonian, samples, logger, benchmark=True)
+            tune_cuda_measurement(config, state, hamiltonian, samples, logger, benchmark=True)
         else:
             optimizer = qtx.optimizer.MinSR(state, hamiltonian, jacobian_batch=config.jacobian_batch, logger=logger)
-            update = first_cuda_step(config, optimizer, samples, symmetric, logger, benchmark=True)
+            update = tune_cuda_step(config, optimizer, samples, symmetric, logger, benchmark=True)
             if not bool(update.isfinite().all()):
                 raise FloatingPointError("Non-finite MinSR update during CUDA tuning.")
         _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer)

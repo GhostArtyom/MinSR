@@ -169,7 +169,10 @@ class _Heisenberg(Operator):
             base = min(base, 2048)
         elif _periodic_graph_net(state) is None:
             return False
-        if batch not in _exchange_batch_candidates(state, base):
+        # A measured ordinary batch can exceed the sampling forward batch.
+        larger_ordinary_batch = (state.nsymm == 1 and state.max_parallel is not None
+                                 and base < batch <= state.max_parallel)
+        if batch not in _exchange_batch_candidates(state, base) and not larger_ordinary_batch:
             return False
         self._batch_key = self._local_energy_key(state, device)
         self._local_energy_batch = batch
@@ -243,7 +246,8 @@ class _Heisenberg(Operator):
                 idx = indices[:src.numel()]
                 connected[idx, left[term]] *= -1
                 connected[idx, right[term]] *= -1
-                if fixed is not None or (tune and replay):
+                bypass_forward_cap = forward_batch is not None and chunk * state.nsymm > forward_batch
+                if fixed is not None or (tune and (replay or bypass_forward_cap)):
                     psi_connected = state._inference(connected)
                     state._record_maximum(psi_connected)
                 else:

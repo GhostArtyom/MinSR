@@ -193,7 +193,7 @@ class NeighborExchange(Metropolis):
         forward = _counted_exchange_forward(state)
         if forward is None:
             return None
-        batch = min(state.forward_batch or 2048, 2048) // state.nsymm
+        batch = (state.forward_batch or 2048) // state.nsymm
         if batch <= 0:
             return None
         return forward, batch
