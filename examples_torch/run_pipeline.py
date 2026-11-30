@@ -43,7 +43,7 @@ class Config:
     jacobian_batch: int | None = None
     seed: int = 2347
     device: str = "cuda"
-    output_dir: Path = ROOT / "runs" / "torch"
+    output_dir: Path = ROOT / "runs"
     eigh_backend: str | None = None
     diagnostics: bool = False
     architecture: str = "ressum"
@@ -154,7 +154,7 @@ def add_common_options(parser, defaults=Config()):
     parser.add_argument("--ordinary-periodic-conv", action=argparse.BooleanOptionalAction,
                         default=defaults.ordinary_periodic_conv)
     parser.add_argument("--use-sinh", action=argparse.BooleanOptionalAction, default=defaults.use_sinh)
-    parser.add_argument("--diagnostics", action="store_true",
+    parser.add_argument("--diagnostics", action="store_true", default=defaults.diagnostics,
                         help="Record step metrics, rolling training snapshots and numerical events.")
 
 

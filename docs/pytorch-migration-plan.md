@@ -30,7 +30,7 @@
 
 普通训练默认随机初始化。ResSum 在目标设备上生成权重，CUDA 的初始化和采样各自使用以 `--seed` 设置的生成器。传入 `--initial-weights` 可从指定的 ResSum `.eqx` 或 `.pt` 权重起跑，执行全部阶段。已有普通训练最终权重时，用 `FROM_CHECKPOINT` 或 `--from-checkpoint` 直接开始对称训练。单独运行对称训练或测量时，用 `examples_torch.train_symm --param-file` 或 `examples_torch.measure --param-file`。测量也可用 `--network-idx` 选择内置 ResSum 预设。[对称训练入口](../examples_torch/train_symm.py) · [测量入口](../examples_torch/measure.py)
 
-普通训练在算术能量均值与重加权均值相差超过 3 个加权标准差时，用重加权均值构造 MinSR 求解右端。重加权因子低于 1 的样本，其求解残差幅度上限为 3 个加权标准差乘以样本数的平方根。训练统计使用原局域能量，两阶段沿用原版的 Jacobian 中心化、伪逆和固定步长。训练遇到非有限值或求解失败时停止。直接构造 `MinSR` 时可传 `energy_spike_guard=True` 启用这两项处理。[故障快照对照](minsr-training-instability.md#普通训练的尖峰修复)
+普通训练和对称训练默认启用尖峰保护。算术能量均值与重加权均值相差超过 3 个加权标准差时，用重加权均值构造 MinSR 求解右端。重加权因子低于 1 的样本，其求解残差幅度上限为 3 个加权标准差乘以样本数的平方根。训练统计使用原局域能量，两阶段沿用原版的 Jacobian 中心化、伪逆和固定步长。训练遇到非有限值或求解失败时停止。固定权重测量直接由局域能量计算能量和中心方差。直接构造 `MinSR` 时可传 `energy_spike_guard=True` 启用这两项处理。[普通训练故障快照](minsr-training-instability.md#普通训练的尖峰修复) · [对称训练故障快照](minsr-training-instability.md#11-月-30-日验证对称训练)
 
 训练入口及流水线可传 `--reweight 2.0`，让训练按 $|\psi|^2$ 采样。默认 `--reweight 1.0` 沿用公开训练示例。对称性短跑可用 `--reweight 2.0 --diagnostics --param-file` 从指定权重开始，采样链会重新热化。两个采样指数使用同一 MinSR 求解流程，固定权重测量使用 2.0。[训练入口](../examples_torch/train_symm.py) · [采样器](../quantax_torch/sampler/metropolis.py)
 
@@ -52,13 +52,14 @@
 
 ```bash
 .venv/bin/python -m examples_torch.tune_cuda measure --depth 30 --channels 64 --nsamples 1000 \
-  --param-file params/square10x10_3064.eqx
+  --param-file params/square10x10_3064.eqx --output-dir runs/benchmarks
 ```
 
-需要比较雅可比和局域能量批量的组合时，用独立的 [CUDA 矩阵基准](../scripts/benchmark_torch_training.py)。默认每组使用固定样本预热 2 次、计时 5 次，再将每阶段最快的两组各用 2 步/轮预热和 10 步/轮计时做完整复测。结果写入 `runs/torch/<system>/<timestamp>/` 下的 `benchmark.log` 和 `summary.json`。加上 `--save-tuning` 时，复测通过的胜者可供独立调优命令读取。
+需要比较雅可比和局域能量批量的组合时，用独立的 [CUDA 矩阵基准](../scripts/benchmark_torch_training.py)。默认每组使用固定样本预热 2 次、计时 5 次，再将每阶段最快的两组各用 2 步/轮预热和 10 步/轮计时做完整复测。以下命令将 `benchmark.log` 和 `summary.json` 写入 `runs/benchmarks/<system>/<timestamp>/`。加上 `--save-tuning` 时，复测通过的胜者可供独立调优命令读取。
 
 ```bash
-.venv/bin/python -m scripts.benchmark_torch_training --matrix --depth 30 --channels 64 --nsamples 1000 --save-tuning
+.venv/bin/python -m scripts.benchmark_torch_training --matrix --depth 30 --channels 64 --nsamples 1000 --save-tuning \
+  --output-dir runs/benchmarks
 ```
 
 ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinSR 的批量，再复测组合。`--warmup` 和 `--steps` 设置初筛次数，完整复测仍使用 2 次预热和 10 次计时。配合 `--save-tuning` 时，脚本会重放一批样本验证记录。RTX 4090 两组网络的实测参数见[批量实测与选择](pytorch-cuda-benchmark.md#rtx-4090-实测)。
@@ -69,9 +70,9 @@ ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 单进程 CUDA MinSR 更新遇到显存分配错误时，用原样本缩减导数缓存或批量后重试。中心化、Gram 矩阵和求解始终使用全部样本。 [MinSR 实现](../quantax_torch/optimizer/minsr.py)
 
-结果默认写到 `runs/torch/<system>/<timestamp>/`。训练输出日志、PDF 和权重，流水线的默认最终权重为 `params_4000.pt` 和 `params_symm_2000.pt`。测量输出 `measurement.log`、`measurement.csv` 和 `summary.json`。各阶段在热化开始、每完成 100 次交换提议以及热化结束时写入进度，后两列分别为距上次报告的区间耗时和阶段累计耗时，单位均为秒。
+正式流水线结果默认写到 `runs/<system>/<timestamp>/`。训练输出日志、PDF 和权重，流水线的默认最终权重为 `params_4000.pt` 和 `params_symm_2000.pt`。测量输出 `measurement.log`、`measurement.csv` 和 `summary.json`。各阶段在热化开始、每完成 100 次交换提议以及热化结束时写入进度，后两列分别为距上次报告的区间耗时和阶段累计耗时，单位均为秒。
 
-临时测试用 `--output-dir runs/<测试名>` 指定独立的输出根目录。
+独立测量默认写入 `runs/measurements/<system>/<timestamp>/`。故障排查用 `--output-dir runs/diagnostics`，临时测试用 `--output-dir runs/.tmp/<测试名>`。
 
 ### Transformer 波函数
 
@@ -98,9 +99,9 @@ ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 ```bash
 CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu OMP_NUM_THREADS=1 \
-  environments/py311-jax062/.venv/bin/python -m scripts.check_torch --export-jax runs/torch-reference
+  environments/py311-jax062/.venv/bin/python -m scripts.check_torch --export-jax runs/.tmp/torch-reference
 CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 \
-  .venv/bin/python -m scripts.check_torch --reference runs/torch-reference
+  .venv/bin/python -m scripts.check_torch --reference runs/.tmp/torch-reference
 ```
 
 4×4 方格的 JAX 和 PyTorch 固定输入对照以及 PyTorch CUDA 检查均通过。比对范围包括波函数、局域能量、Jacobian、Gram 矩阵和 MinSR 更新。两个训练入口、测量入口和三阶段流水线也通过了短测。

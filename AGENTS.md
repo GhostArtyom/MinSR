@@ -30,8 +30,10 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 ## Run directories and Git
 
 - Write each commit message as a single concise sentence on one line. Omit the body.
-- JAX writes to `runs/<system>/<timestamp>/` by default, and PyTorch writes to `runs/torch/<system>/<timestamp>/`. Use `runs/<system>/<timestamp>/` for shared archives. Put any pipeline console log and PID file in the first stage's run directory. Use separate temporary directories only for debugging or smoke tests.
+- Keep ordinary training, symmetry training, and the final fixed-weight measurement of each formal reproduction together under `runs/<system>/`, with a separate `<timestamp>/` directory for each stage. Use this layout for both JAX and PyTorch results already archived or intended for archival. Put any pipeline console log and PID file in the first stage's run directory.
+- Use `runs/measurements/<system>/<timestamp>/` for standalone measurements, such as evaluations of published checkpoints. Set the output root explicitly for benchmarks and diagnostics, using `runs/benchmarks/` and `runs/diagnostics/`, respectively. Store reusable initial checkpoints in `runs/initial-weights/<system>/`. Use a dot-prefixed directory for temporary work, with smoke tests and scratch results under `runs/.tmp/`.
 - When starting a run that writes logs, tell the user the log location as soon as it is available. For pipelines, share the console log and report each stage's log when it starts.
+- After confirming startup, let long training and measurement jobs run in the background. Check progress on request and arrange automatic follow-up when a requested deliverable depends on completion.
 - Keep `runs/` ignored by default. When asked to commit results from completed runs, force-add the final checkpoint from each selected training stage in its native format (`.eqx` for JAX, `.pt` for PyTorch), the stage log, and the PDF plots. For completed measurements, include `measurement.log`, `measurement.csv`, `summary.json`, and any PDFs. The input checkpoint belongs in its training archive.
 - Leave launcher logs, PID files, intermediate checkpoints, other CSV/JSON outputs, and smoke or benchmark runs untracked. Add files by explicit path, not the entire run directory.
 

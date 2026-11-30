@@ -1,14 +1,17 @@
 import argparse
 from pathlib import Path
 
-from .run_pipeline import Config, PRESETS, add_common_options, add_sampling_options
+from .run_pipeline import Config, PRESETS, ROOT, add_common_options, add_sampling_options
+
+
+MEASUREMENT_CONFIG = Config(output_dir=ROOT / "runs" / "measurements")
 
 
 def main(param_file=None, config=None, *, network_idx=None, steps=100,
          thermal_steps=None, sweep_steps=None, diagnostics_file=None):
     from .workflows import measure
 
-    config = Config() if config is None else config
+    config = MEASUREMENT_CONFIG if config is None else config
     if config.architecture != "ressum" and (param_file is None or network_idx is not None):
         raise ValueError(f"Use --param-file for {config.architecture}. --network-idx selects a bundled ResSum.")
     if network_idx is not None or param_file is None:
@@ -22,7 +25,7 @@ def main(param_file=None, config=None, *, network_idx=None, steps=100,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Measure energy and variance at fixed weights.")
-    add_common_options(parser)
+    add_common_options(parser, MEASUREMENT_CONFIG)
     add_sampling_options(parser)
     parser.add_argument("--param-file", type=Path)
     parser.add_argument("--network-idx", type=int, choices=PRESETS)

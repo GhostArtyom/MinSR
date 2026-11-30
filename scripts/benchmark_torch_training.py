@@ -10,12 +10,12 @@ from time import perf_counter
 
 def main():
     from examples_torch import workflows
-    from examples_torch.run_pipeline import Config, add_common_options, add_sampling_options
+    from examples_torch.run_pipeline import Config, ROOT, add_common_options, add_sampling_options
     import quantax_torch as qtx
     import torch
 
     parser = argparse.ArgumentParser(description=__doc__)
-    add_common_options(parser)
+    add_common_options(parser, Config(output_dir=ROOT / "runs" / "benchmarks"))
     add_sampling_options(parser)
     parser.add_argument("--symmetric", action="store_true")
     parser.add_argument("--matrix", action="store_true", help="Compare batch combinations for all three CUDA stages.")

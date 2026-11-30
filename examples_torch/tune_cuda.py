@@ -4,14 +4,14 @@ import argparse
 from pathlib import Path
 from time import perf_counter
 
-from .run_pipeline import Config, add_common_options, add_sampling_options
+from .run_pipeline import Config, ROOT, add_common_options, add_sampling_options
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("train", "train_symm", "measure"))
     parser.add_argument("--param-file", type=Path, help="Use representative weights instead of CUDA initialization.")
-    add_common_options(parser)
+    add_common_options(parser, Config(output_dir=ROOT / "runs" / "benchmarks"))
     add_sampling_options(parser)
     args = vars(parser.parse_args())
     stage, checkpoint, thermal, sweep = (

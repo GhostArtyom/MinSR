@@ -8,6 +8,7 @@ from time import perf_counter
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
 
 import quantax_torch as qtx
@@ -80,6 +81,20 @@ def _hamiltonian(config, device, symmetric, inference):
     )
 
 
+def _ensure_square_lattice(length):
+    try:
+        lattice = qtx.get_sites()
+    except RuntimeError:
+        lattice = None
+    if (type(lattice) is qtx.sites.Grid and lattice.shape == (length, length, 1)
+            and not lattice.is_fermion and lattice.pbc.all()
+            and np.array_equal(lattice.basis_vectors, np.eye(2))
+            and not lattice.site_offsets.any()
+            and np.array_equal(lattice.coord, lattice.xyz_from_index[:, :2])):
+        return
+    qtx.sites.Square(length)
+
+
 def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
     device = torch.device(config.device)
     constructor = NETWORKS[config.architecture]
@@ -90,7 +105,7 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
         torch.backends.cuda.matmul.fp32_precision = "ieee"
         torch.backends.cudnn.conv.fp32_precision = "ieee"
     qtx.set_random_seed(config.seed)
-    qtx.sites.Square(config.L)
+    _ensure_square_lattice(config.L)
     inference = _cuda_inference(config, device, symmetric)
     symm = qtx.symmetry.TotalSz()
     if symmetric:
@@ -297,8 +312,7 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
         if jacobian_batch is None and cuda:
             jacobian_batch = _CUDA_JACOBIAN_BATCH
         logger.info(f"Step size: {config.step_size:g} | Jacobian batch={jacobian_batch or 'full'}")
-        if not symmetric:
-            logger.info("MinSR guards the energy center and caps extreme low-weight residuals.")
+        logger.info("MinSR guards the energy center and caps extreme low-weight residuals.")
         diagnostics = None
         if config.diagnostics:
             diagnostics = StepDiagnostics(config, state, hamiltonian, run, f"train{suffix}", logger, diagnostics_file)
@@ -306,7 +320,7 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
             state, hamiltonian, jacobian_batch=jacobian_batch, logger=logger, tune_cuda_backends=False,
             solver=None if diagnostics is None else diagnostics.solve,
             local_energy_observer=None if diagnostics is None else diagnostics.record_energy,
-            energy_spike_guard=not symmetric,
+            energy_spike_guard=True,
         )
         setup_plot_font()
         sampler = _sampler(config, state, reweight, thermal, sweep, thermalization_progress(logger, start))

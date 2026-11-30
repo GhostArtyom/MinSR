@@ -10,11 +10,12 @@
 for shape in '16 16' '30 64'; do
   read -r depth channels <<< "$shape"
   .venv/bin/python -m scripts.benchmark_torch_training --matrix --separable --save-tuning \
-    --depth "$depth" --channels "$channels" --nsamples 1000 --thermal-steps 200 --warmup 2 --steps 5
+    --depth "$depth" --channels "$channels" --nsamples 1000 --thermal-steps 200 --warmup 2 --steps 5 \
+    --output-dir runs/benchmarks
 done
 ```
 
-表中 16 × 16 数据取自矩阵基准。30 × 64 配对复测固定局域能量前向 4096 和训练雅可比 1000，比较采样前向 2048 和 4096，两个种子分别以相反顺序测试，每档每阶段共计时 4 步/轮。训练每步计入参数更新，随后恢复权重。前向批量按网络输入数计，对称训练和测量中每个构型对应 16 个轨道成员。 [16×16 矩阵摘要](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_031354/summary.json) · [普通训练](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train.json) · [对称训练](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train_symm.json) · [测量](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/measure.json) · [默认配置](pytorch-migration-plan.md#cuda-ressum-批量默认值)
+表中 16 × 16 数据取自矩阵基准。30 × 64 配对复测固定局域能量前向 4096 和训练雅可比 1000，比较采样前向 2048 和 4096，两个种子分别以相反顺序测试，每档每阶段共计时 4 步/轮。训练每步计入参数更新，随后恢复权重。前向批量按网络输入数计，对称训练和测量中每个构型对应 16 个轨道成员。 [16×16 矩阵摘要](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_031354/summary.json) · [普通训练](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train.json) · [对称训练](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train_symm.json) · [测量](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/measure.json) · [默认配置](pytorch-migration-plan.md#cuda-ressum-批量默认值)
 
 | 层数 × 通道 | 阶段 | 雅可比样本/批 | 局域能量前向（输入/批） | 采样前向（输入/批） | 完整步/轮中位耗时（秒） | 计时范围（秒） | PyTorch 张量分配峰值（MiB） |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -27,11 +28,11 @@ done
 
 采样前向从 2048 增至 4096 后，普通训练各配对完整步的差异在 0.006 秒以内。对称训练和测量的 1000 条链全部展开需要 16000 个输入，4096 输入/批可容纳 256 个构型，压缩采样的卷积只处理提议中实际变化的构型。对称训练的采样中位数从 10.527 降至 10.357 秒/步，缩短 1.6%，完整步在各对照中快 0.059–0.173 秒。测量的采样中位数从 52.247 降至 51.329 秒/轮，缩短 1.8%，完整轮在各对照中快 0.904–0.939 秒。三阶段的配对构型和振幅逐项相同，训练更新的最大相对范数差小于 $3.92\times10^{-10}$。对称训练在 4096 档的张量分配峰值为 12.25 GiB，分配器预留峰值为 22.53 GiB，驱动在两个计时步的步末报告空闲 0 MiB，4 个计时步均按原批量完成。
 
-30 × 64 的矩阵基准中，普通训练整批求导的张量峰值比拆成 500 样本/批少 916 MiB。对称训练的 32 和 1000 两档各计时 10 步，步末的驱动空闲量最低分别为 4904 和 1330 MiB。两档的 Windows 整卡共享 GPU 内存采样峰值均约 150 MiB。 [30×64 矩阵摘要](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_032059/summary.json) · [30×64 Windows 显存采样](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_032059/windows-gpu-memory.jsonl)
+30 × 64 的矩阵基准中，普通训练整批求导的张量峰值比拆成 500 样本/批少 916 MiB。对称训练的 32 和 1000 两档各计时 10 步，步末的驱动空闲量最低分别为 4904 和 1330 MiB。两档的 Windows 整卡共享 GPU 内存采样峰值均约 150 MiB。 [30×64 矩阵摘要](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_032059/summary.json) · [30×64 Windows 显存采样](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_032059/windows-gpu-memory.jsonl)
 
-另一次 30 × 64 普通训练复测固定雅可比批量 1000 和种子 2347，用 200 次提议热化，每档预热 2 步并计时 10 步。局域能量前向批量为 4096 时，完整步中位为 3.289 秒/步，计时范围为 3.278–3.308 秒。同轮对照 2048 的中位为 3.322 秒/步，计时范围为 3.310–3.343 秒。4096 缩短约 1.0% 的完整步耗时，张量峰值均约 10.1 GiB。 [普通训练复测摘要](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_044216/summary.json)
+另一次 30 × 64 普通训练复测固定雅可比批量 1000 和种子 2347，用 200 次提议热化，每档预热 2 步并计时 10 步。局域能量前向批量为 4096 时，完整步中位为 3.289 秒/步，计时范围为 3.278–3.308 秒。同轮对照 2048 的中位为 3.322 秒/步，计时范围为 3.310–3.343 秒。4096 缩短约 1.0% 的完整步耗时，张量峰值均约 10.1 GiB。 [普通训练复测摘要](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_044216/summary.json)
 
-PyTorch CUDA ResSum 的采样和局域能量前向均默认采用 4096 输入/批，覆盖普通训练、对称训练和测量。两个训练阶段的雅可比批量默认为 1000。此前按默认 2000 次提议热化，30 × 64 普通训练前两步和对称训练首步均以 1000 个样本整批通过。普通训练在固定样本上用 2048 和 4096 计算的局域能量在数值容差内一致。 [正式运行设置](pytorch-migration-plan.md#安装和运行) · [普通训练验证日志](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_044652/tuning_train.log) · [对称训练验证日志](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_043933/tuning_train_symm.log)
+PyTorch CUDA ResSum 的采样和局域能量前向均默认采用 4096 输入/批，覆盖普通训练、对称训练和测量。两个训练阶段的雅可比批量默认为 1000。此前按默认 2000 次提议热化，30 × 64 普通训练前两步和对称训练首步均以 1000 个样本整批通过。普通训练在固定样本上用 2048 和 4096 计算的局域能量在数值容差内一致。 [正式运行设置](pytorch-migration-plan.md#安装和运行) · [普通训练验证日志](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_044652/tuning_train.log) · [对称训练验证日志](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_043933/tuning_train_symm.log)
 
 矩阵测试为两组测量均选出 2048 个轨道成员/批。批量 4096 时，16 × 16 和 30 × 64 分别为 8.069 和 75.646 秒/轮，比 2048 快约 1.1% 和 0.4%。2048 档的张量峰值分别由 145 MiB 降至 77 MiB、由 522 MiB 降至 271 MiB。
 
@@ -48,7 +49,7 @@ PyTorch CUDA ResSum 的采样和局域能量前向均默认采用 4096 输入/�
 
 ### 30 × 64 三阶段共用批量复测
 
-RTX 4090 上固定 1000 条采样链、种子 2347 和各阶段的初始权重。每组计时 5 步普通训练、3 步对称训练或 2 轮测量。训练计时包括一次参数更新，每步后恢复同一权重，以便两种配置使用相同的采样构型。对称训练和测量加载仓库附带的 30 × 64 权重。[复测摘要](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_235659_paired_batches/summary.json)
+RTX 4090 上固定 1000 条采样链、种子 2347 和各阶段的初始权重。每组计时 5 步普通训练、3 步对称训练或 2 轮测量。训练计时包括一次参数更新，每步后恢复同一权重，以便两种配置使用相同的采样构型。对称训练和测量加载仓库附带的 30 × 64 权重。[复测摘要](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_235659_paired_batches/summary.json)
 
 | 阶段 | 雅可比样本/批 | 采样前向（输入/批） | 局域能量前向（输入/批） | 完整步/轮中位耗时（秒） | 步末最少空闲显存（MiB） |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -65,7 +66,7 @@ RTX 4090 上固定 1000 条采样链、种子 2347 和各阶段的初始权重�
 
 ### 采样前向 4096 分项复测
 
-在独立短测进程中临时放宽压缩采样的 2048 输入上限，比较 2048 和 4096 两档。每档热化 200 次，交替计时 4 个区间，每区间 100 次交换提议。配对区间结束时，构型、振幅和随机数状态逐项相同。[采样分项数据](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261128_235659_paired_batches/sampling_4096.json)
+在独立短测进程中临时放宽压缩采样的 2048 输入上限，比较 2048 和 4096 两档。每档热化 200 次，交替计时 4 个区间，每区间 100 次交换提议。配对区间结束时，构型、振幅和随机数状态逐项相同。[采样分项数据](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261128_235659_paired_batches/sampling_4096.json)
 
 | 阶段 | 2048（秒/100 次提议） | 4096（秒/100 次提议） |
 | --- | ---: | ---: |
@@ -85,19 +86,19 @@ RTX 4090 上固定 1000 条采样链、种子 2347 和各阶段的初始权重�
 | 对称训练 | 10.357（31.2%） | 20.346（61.4%） | 2.437（7.4%） | 33.148 |
 | 测量 | 51.329（71.5%） | 20.454（28.5%） | — | 71.794 |
 
-CUDA 事件计时对各阶段取 5 次采样提议，对使用对称投影的局域能量取最后一组重放中的 4 个完整批次，网络前向均占所测区间的 96% 以上。普通训练的局域能量测了全部前向批次，网络用时 1.162 秒，占该次局域能量计时的 98%。普通训练的 FP64 Gram 累积用时 1.105 秒，约占完整步的 34%，特征求解约 0.025 秒。对称训练的 Gram 也约 1.106 秒，雅可比前向准备和反向合计 1.134 秒。 [普通训练事件计时](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train-profile.json) · [对称训练事件计时](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train_symm-profile.json) · [测量事件计时](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/measure-profile.json)
+CUDA 事件计时对各阶段取 5 次采样提议，对使用对称投影的局域能量取最后一组重放中的 4 个完整批次，网络前向均占所测区间的 96% 以上。普通训练的局域能量测了全部前向批次，网络用时 1.162 秒，占该次局域能量计时的 98%。普通训练的 FP64 Gram 累积用时 1.105 秒，约占完整步的 34%，特征求解约 0.025 秒。对称训练的 Gram 也约 1.106 秒，雅可比前向准备和反向合计 1.134 秒。 [普通训练事件计时](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train-profile.json) · [对称训练事件计时](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/train_symm-profile.json) · [测量事件计时](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/measure-profile.json)
 
-周期卷积是对称训练和测量共用的优化入口。在同一批 4096 个网络输入上，专用卷积以 2、4、8 warp 启动时，完整网络前向中位耗时分别为 23.63、25.09、30.00 ms，压缩路径中半批有效时分别为 11.98、12.12、14.83 ms。每档计时 10 次，输出逐项相同，保留 2 warp。 [卷积启动配置](../quantax_torch/nn/_periodic_cuda.py#L183) · [固定输入结果](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/forward-warp-probe.json)
+周期卷积是对称训练和测量共用的优化入口。在同一批 4096 个网络输入上，专用卷积以 2、4、8 warp 启动时，完整网络前向中位耗时分别为 23.63、25.09、30.00 ms，压缩路径中半批有效时分别为 11.98、12.12、14.83 ms。每档计时 10 次，输出逐项相同，保留 2 warp。 [卷积启动配置](../quantax_torch/nn/_periodic_cuda.py#L183) · [固定输入结果](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_004614_sampling_paired/forward-warp-probe.json)
 
-普通训练的宽导数块将 FP64 转换、均值归约和加权中心化合并到一次内核调用。保持表中的批量，固定初始权重并在每次更新后恢复，按旧实现、新实现、新实现、旧实现的顺序各计时 2 步。完整步中位耗时从 3.258 降到 3.140 秒，缩短 3.6%。MinSR 从 1.401 降到 1.290 秒，缩短 7.9%。张量分配峰值从 10.10 降到 7.20 GiB。配对的构型和振幅逐项相同，更新的最大相对范数差小于 $1.5\times10^{-14}$。第 649/650 步原始快照均通过尖峰保护后的振幅检查和下一步求解。 [普通训练对照](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/ordinary.json) · [原始快照重放](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/snapshot-replay.json)
+普通训练的宽导数块将 FP64 转换、均值归约和加权中心化合并到一次内核调用。保持表中的批量，固定初始权重并在每次更新后恢复，按旧实现、新实现、新实现、旧实现的顺序各计时 2 步。完整步中位耗时从 3.258 降到 3.140 秒，缩短 3.6%。MinSR 从 1.401 降到 1.290 秒，缩短 7.9%。张量分配峰值从 10.10 降到 7.20 GiB。配对的构型和振幅逐项相同，更新的最大相对范数差小于 $1.5\times10^{-14}$。第 649/650 步原始快照均通过尖峰保护后的振幅检查和下一步求解。 [普通训练对照](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/ordinary.json) · [原始快照重放](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/snapshot-replay.json)
 
-对称训练在 64 通道、3 × 3 周期卷积中让同一卷积点的 4 个通道分块复用周期坐标，并启用融合 FP64 导数中心化。用相同的 30 × 64 内置权重、种子和批量，每档计时 2 个完整步，更新后恢复权重。完整步中位耗时从 33.052 降到 32.151 秒，缩短 2.7%。局域能量从 20.290 降到 19.737 秒，采样从 10.339 降到 10.103 秒，MinSR 从 2.418 降到 2.308 秒。张量分配峰值从 12.25 降到 8.98 GiB。 [对称训练和固定右端对照](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/symmetry.json) · [周期卷积实现](../quantax_torch/nn/_periodic_cuda.py#L69)
+对称训练在 64 通道、3 × 3 周期卷积中让同一卷积点的 4 个通道分块复用周期坐标，并启用融合 FP64 导数中心化。用相同的 30 × 64 内置权重、种子和批量，每档计时 2 个完整步，更新后恢复权重。完整步中位耗时从 33.052 降到 32.151 秒，缩短 2.7%。局域能量从 20.290 降到 19.737 秒，采样从 10.339 降到 10.103 秒，MinSR 从 2.418 降到 2.308 秒。张量分配峰值从 12.25 降到 8.98 GiB。 [对称训练和固定右端对照](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/symmetry.json) · [周期卷积实现](../quantax_torch/nn/_periodic_cuda.py#L69)
 
-两批对称训练的采样随机数状态、构型和振幅逐项相同。固定局域能量右端后，Gram 最大相对范数差为 $6.34\times10^{-17}$，参数更新最大相对范数差为 $3.52\times10^{-7}$，更新通过 CUDA 对称 MinSR 检查使用的数值容差。 [数值对照日志](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/symmetry-fixed.log) · [CUDA 检查](../runs/torch/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/check-cuda-final.log)
+两批对称训练的采样随机数状态、构型和振幅逐项相同。固定局域能量右端后，Gram 最大相对范数差为 $6.34\times10^{-17}$，参数更新最大相对范数差为 $3.52\times10^{-7}$，更新通过 CUDA 对称 MinSR 检查使用的数值容差。 [数值对照日志](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/symmetry-fixed.log) · [CUDA 检查](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261129_012335_hotpaths/check-cuda-final.log)
 
 ## RTX 4070 Ti 实测
 
-测试在 Windows/WSL 2 上运行，使用 10 × 10 方格、$J_1=1$、$J_2=0.5$、30 层 × 64 通道 ResSum 和 1000 个样本。固定样本测试锁定权重和构型，只对局域能量和 MinSR 计时。完整训练步还计入采样和权重更新。 [benchmark 摘要](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json) · [控制日志](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/benchmark.log)
+测试在 Windows/WSL 2 上运行，使用 10 × 10 方格、$J_1=1$、$J_2=0.5$、30 层 × 64 通道 ResSum 和 1000 个样本。固定样本测试锁定权重和构型，只对局域能量和 MinSR 计时。完整训练步还计入采样和权重更新。 [benchmark 摘要](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json) · [控制日志](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/benchmark.log)
 
 普通训练的局域能量前向批量固定为 512，对称训练固定为 4096。「估算预算」是按当时的公式反推的最低可用显存，含预留空间。「张量分配峰值」来自 PyTorch 分配器。比较两列随批量变化的趋势可以检查估算是否合理，两列的差值无法反映物理显存或共享内存的用量。
 
@@ -128,11 +129,11 @@ CUDA 事件计时对各阶段取 5 次采样提议，对使用对称投影的局
 | 对称训练 | 125 / 4096 | 91.93 秒/步 | 32 / 2048 | 118.34 秒/步 |
 | 测量 | 无 / 2048 | 150.95 秒/轮 | 无 / 4096 | 143.81 秒/轮 |
 
-测量用 4096 时，每轮耗时缩短约 4.7%，PyTorch 分配峰值从 271 MiB 增至 522 MiB。矩阵测试在耗时接近最快结果的 5% 范围内优先选分配峰值较低的档位，因此最初缓存了 2048。后来，本机 30 层 × 64 通道、1000 样本的测量缓存改为 4096，采用完整测量轮中位耗时最低的档位。 [矩阵摘要](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json)
+测量用 4096 时，每轮耗时缩短约 4.7%，PyTorch 分配峰值从 271 MiB 增至 522 MiB。矩阵测试在耗时接近最快结果的 5% 范围内优先选分配峰值较低的档位，因此最初缓存了 2048。后来，本机 30 层 × 64 通道、1000 样本的测量缓存改为 4096，采用完整测量轮中位耗时最低的档位。 [矩阵摘要](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json)
 
 ### 采样前向批量
 
-对称训练和测量都单独测试了采样前向。批量按轨道成员计数，表中为每 100 次采样提议的中位耗时。 [矩阵摘要](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json)
+对称训练和测量都单独测试了采样前向。批量按轨道成员计数，表中为每 100 次采样提议的中位耗时。 [矩阵摘要](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json)
 
 | 阶段 | 512（秒） | 1024（秒） | 2048（秒） |
 | --- | ---: | ---: | ---: |
@@ -155,7 +156,7 @@ CUDA 事件计时对各阶段取 5 次采样提议，对使用对称投影的局
 | 普通训练 | 36 | 32 | 97 | 默认分派 |
 | 对称训练 | 33 | 36 | 134 | 默认分派 |
 
-后端短测在矩阵验证之后运行，结果单独保存。对称训练的单块测试中 SYRK 最快，验证阶段写入缓存的是分块 GEMM。随后固定权重、构型、局域能量和雅可比批量 32，交替复测完整 MinSR，并核对每轮实际执行的后端。分块 GEMM 两次分别用时 12.68 和 14.26 秒，SYRK 分别用时 20.69 和 16.94 秒，因此保留分块 GEMM。特征分解只占完整 MinSR 的数十毫秒，继续使用 PyTorch 默认分派。 [矩阵后端短测](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json) · [完整 MinSR 复测](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl)
+后端短测在矩阵验证之后运行，结果单独保存。对称训练的单块测试中 SYRK 最快，验证阶段写入缓存的是分块 GEMM。随后固定权重、构型、局域能量和雅可比批量 32，交替复测完整 MinSR，并核对每轮实际执行的后端。分块 GEMM 两次分别用时 12.68 和 14.26 秒，SYRK 分别用时 20.69 和 16.94 秒，因此保留分块 GEMM。特征分解只占完整 MinSR 的数十毫秒，继续使用 PyTorch 默认分派。 [矩阵后端短测](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_014814_3064.HBU5GG/j1j2_square_10x10_J1-1_J2-0.5/20261125_014816/summary.json) · [完整 MinSR 复测](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl)
 
 ### 普通训练前向批量复测
 
@@ -168,7 +169,7 @@ CUDA 事件计时对各阶段取 5 次采样提议，对使用对称投影的局
 | 3 | 1024 | 3.48 | 7.93 | 13.24 | 14180 |
 | 4 | 512 | 3.65 | 8.02 | 13.51 | 14196 |
 
-两对相邻比较中，1024 的完整步分别快 1.73 和 0.26 秒。同一档位跨轮也有波动，512 相差 2.73 秒，1024 相差 1.26 秒。四轮的张量分配峰值都约为 10.09 GiB，分配器预留峰值约为 13.85 GiB，高于 CUDA 报告的 11.99 GiB 总容量。最后一轮每步结束时，CUDA 报告的空闲显存为 0。要判断这些预留空间的实际占用，还需查阅同期的宿主采样。 [复测控制日志](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_030607_ordinary_512_1024.c57c4g/benchmark.log) · [第 4 轮逐步记录](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_030607_ordinary_512_1024.c57c4g/_batch_.log)
+两对相邻比较中，1024 的完整步分别快 1.73 和 0.26 秒。同一档位跨轮也有波动，512 相差 2.73 秒，1024 相差 1.26 秒。四轮的张量分配峰值都约为 10.09 GiB，分配器预留峰值约为 13.85 GiB，高于 CUDA 报告的 11.99 GiB 总容量。最后一轮每步结束时，CUDA 报告的空闲显存为 0。要判断这些预留空间的实际占用，还需查阅同期的宿主采样。 [复测控制日志](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_030607_ordinary_512_1024.c57c4g/benchmark.log) · [第 4 轮逐步记录](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_030607_ordinary_512_1024.c57c4g/_batch_.log)
 
 systemd 在启动 Bash 前展开了日志文件名，导致四轮写入同一路径，逐步日志只剩最后一轮。四轮汇总仍保存在控制日志中。Windows 采样器等不到预期的文件，同期宿主记录为空。复测时应在首轮前确认已收到宿主采样，并为每轮使用独立日志，以便把共享内存占用与逐步耗时对齐。
 
@@ -183,7 +184,7 @@ systemd 在启动 Bash 前展开了日志文件名，导致四轮写入同一路
 | 3 | 1024 | 4.18 | 7.77 | 14.10 | 11.65 | 3.56 |
 | 4 | 512 | 3.84 | 8.37 | 14.22 | 11.66 | 3.65 |
 
-两对相邻比较中，512 的局域能量耗时都更短，完整步的排名在换序后反转。两档的 PyTorch 张量分配峰值都是 10.09 GiB，每个计时步结束时驱动报告的空闲显存均为 0。两档运行时，Windows 都记录到超过 3 GiB 的共享 GPU 内存，换序后占用的高低也对调了。综合两次复测，普通训练保留 1000 / 512。 [复测日志](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/benchmark.log) · [Windows 宿主采样](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/windows-gpu-memory.jsonl)
+两对相邻比较中，512 的局域能量耗时都更短，完整步的排名在换序后反转。两档的 PyTorch 张量分配峰值都是 10.09 GiB，每个计时步结束时驱动报告的空闲显存均为 0。两档运行时，Windows 都记录到超过 3 GiB 的共享 GPU 内存，换序后占用的高低也对调了。综合两次复测，普通训练保留 1000 / 512。 [复测日志](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/benchmark.log) · [Windows 宿主采样](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/windows-gpu-memory.jsonl)
 
 ### 整批与拆批的估算验证
 
@@ -194,19 +195,19 @@ systemd 在启动 Bash 前展开了日志文件名，导致四轮写入同一路
 | 1000 | 1000 | 6.67 | 9.30 |
 | 800 | 800 | 2.28 | 5.81 |
 
-[1000 样本验证](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/auto-ordinary-1000.jsonl) · [800 样本验证](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/auto-ordinary-800.jsonl)
+[1000 样本验证](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/auto-ordinary-1000.jsonl) · [800 样本验证](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/auto-ordinary-800.jsonl)
 
 ### 对称训练的雅可比分项复测
 
-复测使用同一个论文检查点，并固定采样构型和局域能量。雅可比批量按 32、125、125、32 的顺序测试，四轮 MinSR 中位耗时依次为 10.59、15.49、10.68 和 9.65 秒/步。32 在两对比较中都较快。另一对单步短测中，估出的 95 与 32 分别用时 11.66 和 11.70 秒。重新热化后从空缓存启动正式首步，估出的 92 成功生成了更新。同轮后续的单步测试中，92 和 32 分别用时 19.19 和 16.22 秒。估算给出了可用的起始批量，实际速度要以同步计时为准。 [雅可比分项](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-components.jsonl) · [对称首步验证](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl)
+复测使用同一个论文检查点，并固定采样构型和局域能量。雅可比批量按 32、125、125、32 的顺序测试，四轮 MinSR 中位耗时依次为 10.59、15.49、10.68 和 9.65 秒/步。32 在两对比较中都较快。另一对单步短测中，估出的 95 与 32 分别用时 11.66 和 11.70 秒。重新热化后从空缓存启动正式首步，估出的 92 成功生成了更新。同轮后续的单步测试中，92 和 32 分别用时 19.19 和 16.22 秒。估算给出了可用的起始批量，实际速度要以同步计时为准。 [雅可比分项](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-components.jsonl) · [对称首步验证](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl)
 
 对称训练每步都用全部 1000 个样本，每个样本对应 16 个轨道成员。专用 CUDA 反向路径对每个参数块最多一次处理 32 个原始样本。外层批量为 32 时，有 31 个满批和一个 8 样本尾批。外层批量为 92 时，前 10 批各在内层拆成 32、32、28，最后 80 个拆成 32、32、16。较大的外层批量减少了外层循环，同时增加了内层尾批和需要同时保留的激活，因此未必更快。两档都先按参数块组装全样本导数，再统一中心化和求解。 [反向分块](../quantax_torch/optimizer/_res_sum.py#L108) · [全样本组装](../quantax_torch/optimizer/minsr.py#L255)
 
 ### 对称训练的局域能量分项复测
 
-固定权重和样本，按 2048、4096、4096、2048 的顺序单独测局域能量。四轮中位耗时分别为 43.25、42.99、42.61 和 43.12 秒。两对比较中，4096 分别快约 0.6% 和 1.2%。局域能量分项的 PyTorch 张量分配峰值在 4096 档为 517 MiB，2048 档为 267 MiB。对称训练缓存沿用通过完整步验证的 125 / 4096。32 / 4096 的对照来自分项复测。 [局域能量分项](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl)
+固定权重和样本，按 2048、4096、4096、2048 的顺序单独测局域能量。四轮中位耗时分别为 43.25、42.99、42.61 和 43.12 秒。两对比较中，4096 分别快约 0.6% 和 1.2%。局域能量分项的 PyTorch 张量分配峰值在 4096 档为 517 MiB，2048 档为 267 MiB。对称训练缓存沿用通过完整步验证的 125 / 4096。32 / 4096 的对照来自分项复测。 [局域能量分项](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl)
 
-整批和拆批的固定输入数值对照、CUDA 批量检查及模拟 OOM 检查均通过。首次对称后端复测的 CUDA 标识缺少设备编号，指定的 SYRK 未生效。改用样本张量的设备后重新热化，完成复测并记录实际执行的后端。后端比较采用这次续跑的数据。 [带实际后端的记录](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl) · [CUDA 检查](../runs/torch/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/cuda-derivative-check.log)
+整批和拆批的固定输入数值对照、CUDA 批量检查及模拟 OOM 检查均通过。首次对称后端复测的 CUDA 标识缺少设备编号，指定的 SYRK 未生效。改用样本张量的设备后重新热化，完成复测并记录实际执行的后端。后端比较采用这次续跑的数据。 [带实际后端的记录](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/symmetric-resume.jsonl) · [CUDA 检查](../runs/benchmarks/j1j2_square_10x10_J1-1_J2-0.5/20261125_143944_paired_cuda.odFLOj/cuda-derivative-check.log)
 
 ## 逐步记录
 
@@ -217,7 +218,7 @@ systemd 在启动 Bash 前展开了日志文件名，导致四轮写入同一路
 在 WSL 的独立终端运行宿主采样器，结束测试后停止采样。Linux 原生 CUDA 运行可直接使用 benchmark 自身的分配和驱动统计。 [宿主采样脚本](../scripts/monitor_windows_gpu_memory.py)
 
 ~~~bash
-retest_dir=runs/torch/benchmarks/ordinary-retest
+retest_dir=runs/benchmarks/ordinary-retest
 mkdir -p "$retest_dir"
 .venv/bin/python -m scripts.monitor_windows_gpu_memory --interval-seconds 5 \
   > "$retest_dir/windows-gpu-memory.jsonl"
@@ -232,7 +233,7 @@ mkdir -p "$retest_dir"
 普通训练的示例各组使用新进程，固定雅可比批量和种子。对称训练的单组复测可加 `--symmetric --param-file params/square10x10_3064.eqx`，并为各组传入对应批量。
 
 ~~~bash
-retest_dir=runs/torch/benchmarks/ordinary-retest
+retest_dir=runs/benchmarks/ordinary-retest
 mkdir -p "$retest_dir"
 trial=0
 for batch in 512 1024 1024 512; do
@@ -240,6 +241,6 @@ for batch in 512 1024 1024 512; do
     .venv/bin/python -u -m scripts.benchmark_torch_training \
       --l 10 --j1 1 --j2 0.5 --depth 30 --channels 64 --nsamples 1000 \
       --seed 2347 --jacobian-batch 1000 --local-energy-forward-batch "$batch" \
-      --warmup 2 --steps 5 > "$retest_dir/$trial-$batch.jsonl"
+      --warmup 2 --steps 5 --output-dir "$retest_dir" > "$retest_dir/$trial-$batch.jsonl"
 done
 ~~~
