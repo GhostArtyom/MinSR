@@ -69,7 +69,7 @@ ED_MAX_DIM = 2**20  # ED 基底维数上界的限制，在枚举基底之前检�
 ED_TOL = 1e-10  # ED 迭代求解容差；越小要求越严格
 ROOT = Path(__file__).resolve().parents[1]
 CACHE_DIR = ROOT / ".cache" / "tutorial_ed"  # 跨训练运行复用的 ED 能量缓存
-OUTPUT_DIR = ROOT / "runs"  # 按体系、格点和运行时间分目录保存日志、配置、CSV、权重和 SVG
+OUTPUT_DIR = ROOT / "runs" / ".tmp" / "tutorial"
 # ===================================================================
 
 # 从所选预设读取参数；以下通常无需修改。

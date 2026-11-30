@@ -158,7 +158,7 @@ environments/py311-jax062/.venv/bin/python -m examples.run_pipeline
 | 2 | 16 层、32 通道、3×3 卷积核 | [`square10x10_1632.eqx`](../params/square10x10_1632.eqx) |
 | 3 | 30 层、64 通道、3×3 卷积核 | [`square10x10_3064.eqx`](../params/square10x10_3064.eqx) |
 
-测量脚本的注释将这些网络对应到论文图 2b 中的 ResNet2（MinSR）结果。`.eqx` 文件保存网络权重，加载时仍须创建匹配的网络结构。单独运行时若未传 `--param-file`，则读取表中自带权重；若已修改共用的晶格尺寸、卷积核或输出层设置，使用自带权重前要恢复与预设匹配的设置。`THERMAL_STEPS` 和 `SWEEP_STEPS` 分别控制初始化热化和每轮采样的更新次数，默认按实际使用的晶格尺寸取 $100L^2$ 和 $10L^2$，也可分别覆盖。每次运行创建独立的 `runs/<体系和格点名>/<运行时间>/`，[`measurement.log`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_150209/measurement.log) 开头记录运行配置和权重来源，随后记录累计平均能量、累计方差、完成步数与耗时；[`measurement.csv`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_150209/measurement.csv) 逐轮保存能量、局域能量二阶矩、累计平均能量和累计方差，并立即刷新；[`summary.json`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_150209/summary.json) 保存最终测量结果和权重来源。中断时保留已写入的 CSV，不生成最终汇总。
+测量脚本的注释将这些网络对应到论文图 2b 中的 ResNet2（MinSR）结果。`.eqx` 文件保存网络权重，加载时仍须创建匹配的网络结构。单独运行时若未传 `--param-file`，则读取表中自带权重；若已修改共用的晶格尺寸、卷积核或输出层设置，使用自带权重前要恢复与预设匹配的设置。`THERMAL_STEPS` 和 `SWEEP_STEPS` 分别控制初始化热化和每轮采样的更新次数，默认按实际使用的晶格尺寸取 $100L^2$ 和 $10L^2$，也可分别覆盖。正式流水线把最终测量写到 `runs/<system>/<timestamp>/`，独立运行测量默认写到 `runs/measurements/<system>/<timestamp>/`。[`measurement.log`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_150209/measurement.log) 开头记录运行配置和权重来源，随后记录累计平均能量、累计方差、完成步数与耗时；[`measurement.csv`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_150209/measurement.csv) 逐轮保存能量、局域能量二阶矩、累计平均能量和累计方差，并立即刷新；[`summary.json`](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_150209/summary.json) 保存最终测量结果和权重来源。中断时保留已写入的 CSV，不生成最终汇总。
 
 ## 数值约定与运行限制
 

@@ -30,6 +30,7 @@ from quantax.utils import create_run, close_run, log_devices, log_progress
 from quantax.utils.logger import thermalization_progress
 
 ROOT = Path(__file__).resolve().parents[1]
+MEASUREMENT_OUTPUT_DIR = ROOT / "runs" / "measurements"
 # Each preset specifies depth, channels, and the matching supplied weights.
 NETWORKS = {
     1: (16, 16, "square10x10_1616.eqx"),
@@ -120,6 +121,7 @@ def _measure(
 
 
 def main(param_file=None, *, network_config=None, network_idx=None, **overrides):
+    overrides.setdefault("OUTPUT_DIR", MEASUREMENT_OUTPUT_DIR)
     config = get_stage_config("measure", **overrides)
     if network_config is None and ("DEPTH" in overrides or "CHANNELS" in overrides):
         network_config = (config["DEPTH"], config["CHANNELS"])
@@ -145,5 +147,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--param-file", type=Path, help="Measure this checkpoint instead of the preset weights.")
     parser.add_argument("--network-idx", type=int, choices=NETWORKS, help=f"Default preset: {DEFAULT_NETWORK_IDX}")
-    add_config_arguments(parser, "measure")
+    add_config_arguments(parser, "measure", OUTPUT_DIR=MEASUREMENT_OUTPUT_DIR)
     main(**vars(parser.parse_args()))

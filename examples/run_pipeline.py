@@ -56,10 +56,10 @@ def _parse_bool(value):
     return value == "true"
 
 
-def add_config_arguments(parser, stage):
+def add_config_arguments(parser, stage, **defaults):
     """Expose existing configuration keys as optional standalone arguments."""
     types = {"J1": float, "J2": float, "STEP_SIZE": float, "USE_SINH": _parse_bool, "JACOBIAN_BATCH": int}
-    for key, value in get_stage_config(stage).items():
+    for key, value in get_stage_config(stage, **defaults).items():
         name = key.lower().replace("_", "-")
         help_text = f"Default: {value}"
         if stage == "measure" and key in ("DEPTH", "CHANNELS"):

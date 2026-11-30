@@ -35,7 +35,7 @@ environments/py311-jax062/.venv/bin/python -m examples.train_tutorial
 
 脚本先在完整 Hilbert 空间求全局基态，再开始训练，把能量及收敛残差缓存在 `.cache/tutorial_ed/`。缓存按实际哈密顿量、晶格、边界和对称性区分；更换网络、层数或训练步数会复用同一体系的基态能量。激发态教程另求包含 CNN 动量的目标扇区最低能量，与全局基态分别缓存、分别画线。这个扇区基准适用于最后训练的扇区，第一阶段可能只施加其中部分约束。
 
-每次运行创建独立的 `runs/<体系和格点名>/<运行时间>/`，例如 `runs/j1j2_square_4x4_J1-1_J2-0.5/<运行时间>/`。目录内保存 `training.log`、`config.json`、`references.json`、逐条写入并刷新的 `training.csv`、各阶段的最终权重 `params_<阶段>_final.eqx` 和 `summary.json`。日志记录运行配置、硬件和各阶段的训练进度。CSV 记录总能量、每格点能量、总能量方差、相对全局基态的每格点能量差和耗时。第 0 条记录对应初始参数；每阶段还额外测量一次最终更新后的状态，因此有“更新次数 + 1”条记录。采样能量存在统计涨落，曲线不保证单调，也可能短暂低于精确值。Ising 的精确训练与采样训练使用不同初始化。[输出生成代码](../examples/train_tutorial.py)
+每次运行创建独立的 `runs/.tmp/tutorial/<体系和格点名>/<运行时间>/`，例如 `runs/.tmp/tutorial/j1j2_square_4x4_J1-1_J2-0.5/<运行时间>/`。目录内保存 `training.log`、`config.json`、`references.json`、逐条写入并刷新的 `training.csv`、各阶段的最终权重 `params_<阶段>_final.eqx` 和 `summary.json`。日志记录运行配置、硬件和各阶段的训练进度。CSV 记录总能量、每格点能量、总能量方差、相对全局基态的每格点能量差和耗时。第 0 条记录对应初始参数；每阶段还额外测量一次最终更新后的状态，因此有“更新次数 + 1”条记录。采样能量存在统计涨落，曲线不保证单调，也可能短暂低于精确值。Ising 的精确训练与采样训练使用不同初始化。[输出生成代码](../examples/train_tutorial.py)
 
 运行目录中的时间使用 `YYYYMMDD_HHMMSS`，精确到秒。
 
