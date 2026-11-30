@@ -1,4 +1,5 @@
 import sys
+from functools import partial
 from numbers import Number
 
 import torch
@@ -220,6 +221,7 @@ class _Heisenberg(Operator):
                   and state._default_input and state._default_output
                   and not torch.are_deterministic_algorithms_enabled())
         net = _periodic_graph_net(state) if replay else None
+        local_inference = partial(state.inference_fn, local_energy=True) if net is not None else None
         ordinary = (spins.is_cuda and state.nsymm == 1 and type(state) is Variational
                     and not torch.are_deterministic_algorithms_enabled())
         tune = (self._tune_local_energy and (ordinary or net is not None)
@@ -248,7 +250,8 @@ class _Heisenberg(Operator):
                 connected[idx, right[term]] *= -1
                 bypass_forward_cap = forward_batch is not None and chunk * state.nsymm > forward_batch
                 if fixed is not None or (tune and (replay or bypass_forward_cap)):
-                    psi_connected = state._inference(connected)
+                    psi_connected = (state._inference(connected) if local_inference is None
+                                     else state._evaluate_spins(connected, local_inference))
                     state._record_maximum(psi_connected)
                 else:
                     psi_connected = state(connected)

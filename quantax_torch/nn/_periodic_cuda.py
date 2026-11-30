@@ -190,6 +190,11 @@ def _convolve(conv, x, *, relu=False, residual=None, next_denominator=None, acti
     return result if prepared is None else (result, prepared.permute(0, 3, 1, 2))
 
 
+@triton.jit
+def _shifted_sinh(x, theta0):
+    return (libdevice.exp(x + theta0) - libdevice.exp(-x + theta0)) * 0.5 + libdevice.exp(theta0)
+
+
 @triton.jit(do_not_specialize=["start"])
 def _reduce_features(X, SCALE, THETA0, EIGVAL, Y, COUNT, start, ORBIT: tl.constexpr, SITES: tl.constexpr, CHANNELS: tl.constexpr,
                      BLOCK: tl.constexpr, SINH_SHIFT: tl.constexpr):
@@ -199,13 +204,13 @@ def _reduce_features(X, SCALE, THETA0, EIGVAL, Y, COUNT, start, ORBIT: tl.conste
         offset = tl.arange(0, BLOCK)
         valid = offset < SITES * CHANNELS
         value = tl.load(X + batch * SITES * CHANNELS + offset, valid, 0)
-        # Scale rounds in FP32 before the activation promotes to FP64, matching
-        # the two original modules. Keep both exponents (no algebraic rewrite).
+        # Match the FP32 scaling followed by FP64 activation in the original modules.
         x = (value * tl.load(SCALE).to(tl.float32)).to(tl.float64)
         theta0 = tl.load(THETA0)
-        activated = libdevice.exp(x + theta0)
         if SINH_SHIFT:
-            activated = (activated - libdevice.exp(-x + theta0)) * 0.5 + libdevice.exp(theta0)
+            activated = _shifted_sinh(x, theta0)
+        else:
+            activated = libdevice.exp(x + theta0)
         # The input is NHWC in memory. The original reduction weights every
         # channel by the same table of spatial eigenvalues.
         weight = tl.load(EIGVAL + offset // CHANNELS, valid, 0)
@@ -215,7 +220,40 @@ def _reduce_features(X, SCALE, THETA0, EIGVAL, Y, COUNT, start, ORBIT: tl.conste
         tl.store(Y + batch, 0.0)
 
 
-def _finish_res_sum(x, layers, active=(None, 0, 0)):
+@triton.jit
+def _local_sinh_sum(X, batch, scale, START: tl.constexpr, LENGTH: tl.constexpr):
+    offset = START + tl.arange(0, LENGTH)
+    x = (tl.load(X + batch * 1600 + offset) * scale).to(tl.float64)
+    exp_abs = libdevice.exp(tl.abs(x))
+    sinh_abs = (exp_abs - 1.0 / exp_abs) * 0.5
+    return tl.sum(tl.where(x < 0, -sinh_abs, sinh_abs) + 1.0, 0)
+
+
+@triton.jit
+def _reduce_local_sinh(X, SCALE, THETA0, EIGVAL, Y):
+    batch = tl.program_id(0)
+    scale = tl.load(SCALE).to(tl.float32)
+    theta0 = tl.load(THETA0)
+    offset = tl.arange(0, 2048)
+    valid = offset < 1600
+    x = (tl.load(X + batch * 1600 + offset, valid, 0) * scale).to(tl.float64)
+    weight = tl.load(EIGVAL + offset // 16, valid, 0)
+    # Bound both exponents and the unscaled partial sums. Use the original
+    # reduction for other translation weights or nonfinite inputs.
+    safe = (tl.abs(theta0) <= 300.0) & (tl.sum(
+        (valid & ~((tl.abs(x) <= 300.0) & (weight == 1.0))).to(tl.int32), 0
+    ) == 0)
+    if safe:
+        first = _local_sinh_sum(X, batch, scale, 0, 1024)
+        second = _local_sinh_sum(X, batch, scale, 1024, 512)
+        tail = _local_sinh_sum(X, batch, scale, 1536, 64)
+        result = ((first + second) + tail) * libdevice.exp(theta0)
+    else:
+        result = tl.sum(tl.where(valid, _shifted_sinh(x, theta0) * weight, 0.0), 0)
+    tl.store(Y + batch, result / 1600)
+
+
+def _finish_res_sum(x, layers, active=(None, 0, 0), *, local_energy=False):
     if len(layers) != 3:
         return None
     scale, activation, reduction = layers
@@ -235,6 +273,10 @@ def _finish_res_sum(x, layers, active=(None, 0, 0)):
             or not reduction.eigval.is_contiguous()):
         return None
     out = torch.empty(nbatch, device=x.device, dtype=torch.float64)
+    if local_energy and active[2] == 0 and sites == 100 and channels == 16 and type(activation) is SinhShift:
+        _reduce_local_sinh[(nbatch,)](x, scale.scale, activation.theta0, reduction.eigval, out,
+                                     num_warps=2, enable_fp_fusion=False)
+        return out
     _reduce_features[(nbatch,)](
         x, scale.scale, activation.theta0, reduction.eigval, out, *active, sites, channels,
         triton.next_power_of_2(sites * channels), type(activation) is SinhShift,
@@ -265,7 +307,7 @@ def _run_blocks(x, blocks, active):
                          next_denominator=blocks[i + 1]._input_scale)
 
 
-def res_sum_forward(net, spins):
+def res_sum_forward(net, spins, *, local_energy=False):
     if (torch.is_grad_enabled() or torch.is_autocast_enabled("cuda")
             or not spins.is_cuda or type(net) is not Sequential
             or net._forward_hooks or net._forward_pre_hooks):
@@ -281,7 +323,7 @@ def res_sum_forward(net, spins):
     with torch.cuda.device(spins.device):
         features = (_run_blocks(layers[0](spins), blocks, (None, 0, 0)) if len(blocks) > 1
                     else run(spins, layers[:-3]))
-        result = _finish_res_sum(features, layers[-3:])
+        result = _finish_res_sum(features, layers[-3:], local_energy=local_energy)
         return run(features, layers[-3:]) if result is None else result
 
 

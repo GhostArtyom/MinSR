@@ -5,7 +5,7 @@ from .sampler import Sampler, SamplerStatus
 from ..utils.spins import rand_spins
 
 
-_COMPACT_GRAPH_BATCHES = 32
+_COMPACT_GRAPH_FALLBACK_BATCHES = 40
 
 
 def _track_proposals(uniforms, progress):
@@ -227,6 +227,18 @@ class NeighborExchange(Metropolis):
         proposal_prob = torch.where(changed, 1.0, status.propose_prob)
         return self._update(status, SamplerStatus(next_spins, wave, prob, proposal_prob), uniform)
 
+    def _capture_compact_graph(self, status, uniform, advance, batch):
+        try:
+            return _ExchangeGraph(self, status, uniform, advance=advance)
+        except torch.cuda.OutOfMemoryError:
+            if len(uniform) == 1:
+                raise
+
+        capacity = _COMPACT_GRAPH_FALLBACK_BATCHES * batch
+        if len(uniform) <= capacity:
+            capacity = len(uniform) // 2
+        return _ChunkedExchangeGraph(self, status, uniform, advance, capacity)
+
     def _proposals(self, status, uniforms, progress=None):
         if not self._use_cuda_graph or not len(uniforms):
             return super()._proposals(status, uniforms, progress)
@@ -242,18 +254,15 @@ class NeighborExchange(Metropolis):
             # after changes to the network storage or to the batch split.
             tensors = (self.neighbors, self._rows, state._maximum, *net.parameters(), *net.buffers(),
                        *state.symm._on_device(status.spins.device))
-            capacity = _COMPACT_GRAPH_BATCHES * batch
-            key = (batch, capacity, state.nsymm, id(net), id(state.symm), id(state.input_fn), id(state.output_fn),
+            key = (batch, state.nsymm, id(net), id(state.symm), id(state.input_fn), id(state.output_fn),
                    id(self.generator), self.reweight,
                    tuple((x.data_ptr(), x.shape, x.stride(), x.dtype) for x in tensors))
             if self._cuda_graph is None or self._compact_key != key:
                 def advance(old, uniform, positions=None):
                     return self._advance_compact(old, uniform, positions, forward, batch)
 
-                if self.nsamples <= capacity:
-                    self._cuda_graph = _ExchangeGraph(self, status, uniforms[0], advance=advance)
-                else:
-                    self._cuda_graph = _ChunkedExchangeGraph(self, status, uniforms[0], advance, capacity)
+                self._cuda_graph = None
+                self._cuda_graph = self._capture_compact_graph(status, uniforms[0], advance, batch)
                 self._compact_key = key
         elif self._cuda_graph is None:
             self._cuda_graph = _ExchangeGraph(self, status, uniforms[0])
@@ -274,13 +283,16 @@ class _ExchangeGraph:
         self.positions = positions if external_positions else None
         maximum = sampler.state._maximum.clone()
         stream = torch.cuda.Stream(device=device)
-        stream.wait_stream(torch.cuda.current_stream(device))
+        caller_stream = torch.cuda.current_stream(device)
+        stream.wait_stream(caller_stream)
         with torch.cuda.stream(stream):
             # Warm up cuDNN and the other kernels without drawing a proposal
             # or adding the warmup amplitude to the scale estimate.
-            advance(self.status, self.uniform, positions)
-            sampler.state._maximum.copy_(maximum)
-        torch.cuda.current_stream(device).wait_stream(stream)
+            try:
+                advance(self.status, self.uniform, positions)
+            finally:
+                sampler.state._maximum.copy_(maximum)
+                caller_stream.wait_stream(stream)
         with torch.cuda.device(device):
             self.graph = torch.cuda.CUDAGraph()
             if self.positions is None:

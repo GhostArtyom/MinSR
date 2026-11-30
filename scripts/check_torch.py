@@ -443,6 +443,28 @@ def check_periodic_forward():
     with torch.no_grad():
         torch.testing.assert_close(_finish_res_sum(features, (scale, activation, reduction)),
                                    reduction(activation(scale(features))), rtol=1e-12, atol=1e-14)
+
+        _, state = _system(Config(L=10, depth=4, channels=16), True)
+        layers = state.ansatz[0].layers[-3:]
+        scale, activation, reduction = layers
+        features = torch.linspace(-2, 3, 4 * 16 * 100, device=state.device).reshape(4, 16, 10, 10)
+        features = features.contiguous(memory_format=torch.channels_last)
+        activation.theta0.fill_(-70.0)
+        assert bool((reduction.eigval == 1.0).all())
+        torch.testing.assert_close(_finish_res_sum(features, layers, local_energy=True),
+                                   _finish_res_sum(features, layers), rtol=1e-12, atol=0)
+
+        wide_features = features.clone()
+        wide_features[:, 0, 0, 0] = 500.0 / float(scale.scale)
+        for values, shift, weight in ((features, -500.0, 1.0),
+                                      (wide_features, -70.0, 1.0),
+                                      (features, -70.0, 0.5)):
+            activation.theta0.fill_(shift)
+            reduction.eigval[0] = weight
+            expected = _finish_res_sum(values, layers)
+            assert bool(expected.isfinite().all())
+            torch.testing.assert_close(_finish_res_sum(values, layers, local_energy=True),
+                                       expected, rtol=0, atol=0)
     print("Periodic inference agrees with cuDNN for wave functions and local energies.")
 
 
@@ -456,13 +478,24 @@ def check_projected_exchange_replay():
     _, state = _system(config, True)
     # Nineteen samples give a partial final chunk. Test both training and measurement weighting.
     spins = torch.as_tensor(configurations(), device=state.device).repeat(3, 1)[:19]
-    for weight, capacity in ((1.0, 32), (2.0, 2)):
-        with patch.object(metropolis, "_COMPACT_GRAPH_BATCHES", capacity):
+    advance = metropolis.NeighborExchange._advance_compact
+
+    def fail_single_capture(sampler, status, uniform, positions, forward, batch):
+        result = advance(sampler, status, uniform, positions, forward, batch)
+        if len(uniform) == len(spins) and torch.cuda.is_current_stream_capturing():
+            raise torch.cuda.OutOfMemoryError("Simulated single-graph allocation failure")
+        return result
+
+    for weight, advance_impl, graph_type in (
+        (1.0, advance, metropolis._ExchangeGraph),
+        (2.0, fail_single_capture, metropolis._ChunkedExchangeGraph),
+    ):
+        with patch.object(metropolis.NeighborExchange, "_advance_compact", advance_impl):
             eager, captured = _exchange_pair(state, spins, compact=True, reweight=weight)
             assert captured._compact_key is not None
-            if capacity == 2:
-                assert isinstance(captured._cuda_graph, metropolis._ChunkedExchangeGraph)
-                assert set(captured._cuda_graph.graphs) == {8, 3}
+            assert isinstance(captured._cuda_graph, graph_type)
+            if weight == 2.0:
+                assert set(captured._cuda_graph.graphs) == {9, 1}
             samples = _check_exchange_sweep(eager, captured)
             saved = samples.spins.clone(), samples.wave_function.clone()
             update = torch.linspace(-1e-4, 1e-4, state.nparams + 1, device=state.device, dtype=state.dtype)
@@ -502,7 +535,7 @@ def check_projected_exchange_replay():
     state.inference_fn = None
     _check_exchange_sweep(eager, captured)
     assert captured._cuda_graph is None
-    print("Compacted exchange replay preserves samples, RNG and the amplitude maximum, with eager fallback.")
+    print("Compacted exchange replay preserves samples, RNG and amplitude scale with single-graph and fallback paths.")
 
 
 def check_projected_local_energy_replay():

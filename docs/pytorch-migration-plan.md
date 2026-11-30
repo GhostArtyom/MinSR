@@ -76,7 +76,7 @@ ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 ### Transformer 波函数
 
-用 `--architecture conv-transformer` 或 `--architecture transformer` 在同一个 10 × 10 周期方格上运行三阶段管线。两种模型的结构、对称性、批量设置和验收步骤详见 [Transformer 波函数指南](transformer-wavefunctions.md)。
+用 `--architecture conv-transformer` 或 `--architecture transformer` 在同一个 10 × 10 周期方格上运行三阶段管线。两种模型的结构、对称性、批量设置和验收步骤见[方格自旋模型的神经量子态架构](transformer-nqs-architectures.md)。
 
 ### CUDA 开关
 
@@ -91,7 +91,7 @@ ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 | `projected_exchange_graph` | 对称阶段的压缩交换提议重放。 |
 | `eigh_backend` | 训练进程的 CUDA 线性代数后端偏好。省略或传入 `default` 时采用 PyTorch 默认分派，`cusolver` 和 `magma` 分别优先使用 cuSOLVER 和 MAGMA。日志显示当前偏好。大型 FP64 求解在可用显存偏低时可释放空闲缓存，显式选择 MAGMA 时跳过这一步。 |
 
-周期卷积、对称性局域能量重放和压缩交换提议重放在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量复用整批的 CUDA Graph，余数走普通前向。采样链超出单图容量时分组重放。实际路径可查训练日志和测量摘要。[实现改进](implementation-improvements.md#pytorch-实现优化)
+周期卷积、对称性局域能量重放和压缩交换提议重放在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量复用整批的 CUDA Graph，余数走普通前向。压缩采样默认把所有链放入同一张 CUDA Graph，图内仍按采样前向批量执行。捕获单图时若显存分配失败，则分组重放。实际路径可查训练日志和测量摘要。[实现改进](implementation-improvements.md#pytorch-实现优化)
 
 ## 数值验收
 

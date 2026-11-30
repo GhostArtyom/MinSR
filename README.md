@@ -140,7 +140,7 @@ Use the project interpreter to check CUDA availability and launch the training, 
 
 Pass `--device cpu` to run on CPU. Pipeline configuration and standalone entry points are documented in the [PyTorch guide](docs/pytorch-migration-plan.md#安装和运行).
 
-Select `--architecture conv-transformer` or `--architecture transformer` to train a Transformer wave function. See the [Transformer wave function guide](docs/transformer-wavefunctions.md) for model settings and validation.
+Select `--architecture conv-transformer` or `--architecture transformer` to train a Transformer wave function. See the [square-lattice neural quantum state guide](docs/transformer-nqs-architectures.md) for architecture comparisons, model settings, and validation.
 
 ### CUDA compatibility and troubleshooting
 
