@@ -6,6 +6,7 @@ import torch
 
 from .operator import Operator
 from ..global_defs import get_sites
+from ..nn import Sequential
 from ..sampler import Samples
 from ..state import Variational
 from ..symmetry import Symmetry
@@ -68,15 +69,24 @@ def _tune_exchange_batch(state, accumulate, configs, rows, terms, result, base, 
     return base if rates[best] > 0.98 * rates[base] else best
 
 
-def _periodic_graph_net(state):
-    periodic = sys.modules.get("quantax_torch.nn._periodic_cuda")
+def _local_energy_graph_backend(state):
     hooks = torch.nn.modules.module
-    if (periodic is not None and state.inference_fn is periodic.res_sum_forward
-            and type(state.symm) is Symmetry and len(state.ansatz) == 1
-            and not torch.is_autocast_enabled("cuda")
-            and not (hooks._global_forward_hooks or hooks._global_forward_pre_hooks)
-            and periodic.supports_counted_res_sum(state.ansatz[0])):
-        return state.ansatz[0]
+    if (type(state.symm) is not Symmetry or len(state.ansatz) != 1
+            or torch.is_autocast_enabled("cuda")
+            or hooks._global_forward_hooks or hooks._global_forward_pre_hooks):
+        return None
+    inference = state.inference_fn
+    net = state.ansatz[0]
+    periodic = sys.modules.get("quantax_torch.nn._periodic_cuda")
+    if (periodic is not None and inference is periodic.res_sum_forward
+            and periodic.supports_counted_res_sum(net)):
+        return net, partial(inference, local_energy=True)
+    attention = sys.modules.get("quantax_torch.nn._attention_cuda")
+    if (attention is not None and type(net) is Sequential
+            and inference in (attention.transformer_forward, attention.conv_attention_forward,
+                              attention.conv_transformer_forward)
+            and not any(layer._forward_hooks or layer._forward_pre_hooks for layer in net.modules())):
+        return net, inference
     return None
 
 
@@ -132,6 +142,8 @@ def _replay_exchange(accumulate, configs, rows, terms, chunk, result, state, bon
                            *net.parameters(), *net.buffers())
                 key = (configs.shape[1:], configs.dtype, result.dtype, chunk, id(state), id(state.symm),
                        id(state.input_fn), id(state.output_fn), state.forward_batch, id(net),
+                       id(state.inference_fn), torch.backends.cuda.matmul.fp32_precision,
+                       torch.backends.cudnn.conv.fp32_precision,
                        torch.is_inference_mode_enabled(),
                        tuple((t.data_ptr(), t.shape, t.stride(), t.dtype) for t in tensors))
         if (previous is not None and key is not None and previous[0] == key
@@ -168,7 +180,7 @@ class _Heisenberg(Operator):
         base = state.forward_batch // state.nsymm
         if state.nsymm == 1:
             base = min(base, 2048)
-        elif _periodic_graph_net(state) is None:
+        elif _local_energy_graph_backend(state) is None:
             return False
         # A measured ordinary batch can exceed the sampling forward batch.
         larger_ordinary_batch = (state.nsymm == 1 and state.max_parallel is not None
@@ -217,11 +229,12 @@ class _Heisenberg(Operator):
         sample_batch = max(1, _MAX_EXCHANGE_MASK_ELEMENTS // len(bonds))
         result = torch.empty_like(psi, dtype=torch.promote_types(psi.dtype, coupling.dtype))
         replay = (self.local_energy_graph and spins.is_cuda and type(state) is Variational
-                  and state.nsymm > 1 and state.inference_fn is not None
+                  and state.inference_fn is not None
                   and state._default_input and state._default_output
                   and not torch.are_deterministic_algorithms_enabled())
-        net = _periodic_graph_net(state) if replay else None
-        local_inference = partial(state.inference_fn, local_energy=True) if net is not None else None
+        backend = _local_energy_graph_backend(state) if replay else None
+        net, local_inference = backend if backend is not None else (None, None)
+        replay = backend is not None
         ordinary = (spins.is_cuda and state.nsymm == 1 and type(state) is Variational
                     and not torch.are_deterministic_algorithms_enabled())
         tune = (self._tune_local_energy and (ordinary or net is not None)

@@ -1,3 +1,6 @@
+import sys
+from math import isqrt
+
 import numpy as np
 import torch
 
@@ -6,6 +9,7 @@ from ..utils.spins import rand_spins
 
 
 _COMPACT_GRAPH_FALLBACK_BATCHES = 40
+_BOUNDED_PROPOSALS = 100
 
 
 def _track_proposals(uniforms, progress):
@@ -147,6 +151,10 @@ class NeighborExchange(Metropolis):
         self._skip_unchanged = skip_unchanged
         self._cuda_graph = None
         self._compact_key = None
+        self._forward_replay = None
+        self._forward_replay_key = None
+        self._bounded_replay = None
+        self._bounded_replay_key = None
         super().__init__(state, nsamples, reweight, thermal_steps, sweep_steps,
                          initial_spins, generator=generator, thermal_progress=thermal_progress)
 
@@ -178,7 +186,11 @@ class NeighborExchange(Metropolis):
         old = SamplerStatus(spins[changed], status.wave_function[changed],
                             status.prob[changed], status.propose_prob[changed])
         proposal = self._exchange(old.spins, pairs[changed])
-        wf = self.state(proposal)
+        replay = self._forward_replay
+        if replay is None:
+            wf = self.state(proposal)
+        else:
+            wf = self.state._batched_evaluate(proposal, lambda s: self.state._evaluate_spins(s, replay))
         new = SamplerStatus(proposal, wf, wf.abs().pow(self.reweight), torch.ones_like(old.propose_prob))
         updated = self._update(old, new, uniform[changed])
         return SamplerStatus(
@@ -198,7 +210,64 @@ class NeighborExchange(Metropolis):
             return None
         return forward, batch
 
-    def _advance_compact(self, status, uniform, positions, forward, batch):
+    def _prepare_forward_replay(self):
+        from ..nn import Sequential
+        from ..state import Variational
+
+        state = self.state
+        attention = sys.modules.get("quantax_torch.nn._attention_cuda")
+        hooks = torch.nn.modules.module
+        if (attention is None or type(state) is not Variational or not state._default_input
+                or not state._default_output or state.inference_fn is not attention.conv_transformer_forward
+                or torch.is_autocast_enabled("cuda") or torch.are_deterministic_algorithms_enabled()
+                or hooks._global_forward_hooks or hooks._global_forward_pre_hooks):
+            self._forward_replay = self._forward_replay_key = None
+            self._bounded_replay = self._bounded_replay_key = None
+            return
+        net = state.ansatz[0]
+        if type(net) is not Sequential or any(
+            layer._forward_hooks or layer._forward_pre_hooks for layer in net.modules()
+        ):
+            self._forward_replay = self._forward_replay_key = None
+            self._bounded_replay = self._bounded_replay_key = None
+            return
+        orbit = state.nsymm
+        raw_limit = min(state.forward_batch or self.nsamples * orbit, self.nsamples * orbit)
+        capacity = raw_limit // orbit * orbit
+        if orbit == 1:
+            # A little headroom above the usual number of changed proposals.
+            # Counts outside this capture size go through the eager forward.
+            typical = (self.nsamples + 1) // 2 + isqrt(2 * self.nsamples)
+            capacity = min(capacity, (typical + 31) // 32 * 32)
+        if capacity < 64:
+            self._forward_replay = self._forward_replay_key = None
+            self._bounded_replay = self._bounded_replay_key = None
+            return
+        stream = torch.cuda.current_stream(state.device)
+        tensors = (*net.parameters(), *net.buffers())
+        key = (id(net), stream, capacity, orbit, torch.is_inference_mode_enabled(),
+               torch.backends.cuda.matmul.fp32_precision, torch.backends.cudnn.conv.fp32_precision,
+               tuple((x.data_ptr(), x.shape, x.stride(), x.dtype) for x in tensors))
+        if self._forward_replay_key != key:
+            self._forward_replay = _ExchangeForwardReplay(state.inference_fn, capacity, orbit > 1)
+            self._forward_replay_key = key
+        config = getattr(net, "config", {})
+        shape = tuple(config.get(item) for item in ("depth", "channels", "kernel_size", "attention_blocks"))
+        bounded_shape = (config.get("channels") == 16 or
+                         (shape in ((14, 32, 3, 2), (16, 32, 3, 2))
+                          and torch.cuda.get_device_capability(state.device) == (8, 9)))
+        if (orbit == 1 and self.nsamples == 1000 and state.nsites == 100 and state.forward_batch == 1024
+                and config.get("attention_heads") == 4 and bounded_shape):
+            bounded_key = (*key, id(self.generator), self.reweight, id(state.symm), id(state.input_fn),
+                           id(state.output_fn), state._maximum.data_ptr(), self.neighbors.data_ptr(), self._rows.data_ptr())
+            if bounded_key != self._bounded_replay_key:
+                self._bounded_replay = _BoundedExchangeReplay(self, state.inference_fn, capacity=608,
+                                                              batch=state.forward_batch)
+                self._bounded_replay_key = bounded_key
+        else:
+            self._bounded_replay = self._bounded_replay_key = None
+
+    def _advance_compact(self, status, uniform, positions, forward, batch, *, capacity=None, overflow=None):
         state = self.state
         spins = status.spins
         pairs = self._pairs(spins, positions)
@@ -206,21 +275,33 @@ class NeighborExchange(Metropolis):
         rows = self._rows[:len(spins)]
         changed = spins[rows, left] != spins[rows, right]
         count = changed.sum(dtype=torch.int32)
-        # Keep storage addresses and launch sizes fixed. The convolution
-        # kernels skip padding using the true count, read on the device.
-        chosen = torch.nonzero_static(changed, size=len(spins), fill_value=-1).flatten().clamp_min_(0)
+        if overflow is not None:
+            overflow.logical_or_(count > capacity)
+        else:
+            capacity = len(spins)
+        # Keep storage addresses and launch sizes fixed. Ignore padded outputs.
+        chosen = torch.nonzero_static(changed, size=capacity, fill_value=-1).flatten().clamp_min_(0)
         proposal = self._exchange(spins[chosen], pairs[chosen])
         values = []
         for offset, chunk in enumerate(proposal.split(batch)):
             (inputs,) = state._inputs(chunk)
-            wf = forward(state.ansatz[0], inputs.flatten(0, 1), count, offset * batch, state.nsymm)
+            spins_batch = inputs.flatten(0, 1)
+            if overflow is None:
+                wf = forward(state.ansatz[0], spins_batch, count, offset * batch, state.nsymm)
+            else:
+                wf = forward(state.ansatz[0], spins_batch)
             values.append(state._output((wf.reshape(inputs.shape[:-1]),)))
         wave_function = torch.cat(values)
-        state._record_maximum(wave_function)
+        maximum_inputs = wave_function
+        if overflow is not None:
+            maximum_inputs = torch.where(rows[:capacity] < count, wave_function, 0)
+        state._record_maximum(maximum_inputs)
 
         # Undo compaction in chain order without an index write to a padded
         # row. An equal-spin exchange must leave that chain untouched.
         inverse = (changed.cumsum(0) - 1).clamp_min_(0)
+        if overflow is not None:
+            inverse.clamp_max_(capacity - 1)
         wave = torch.where(changed, wave_function[inverse], status.wave_function)
         prob = torch.where(changed, wave.abs().pow(self.reweight), status.prob)
         next_spins = torch.where(changed[:, None], proposal[inverse], spins)
@@ -240,13 +321,22 @@ class NeighborExchange(Metropolis):
         return _ChunkedExchangeGraph(self, status, uniform, advance, capacity)
 
     def _proposals(self, status, uniforms, progress=None):
-        if not self._use_cuda_graph or not len(uniforms):
+        if not self._use_cuda_graph:
+            self._forward_replay = self._forward_replay_key = None
+            self._bounded_replay = self._bounded_replay_key = None
+            return super()._proposals(status, uniforms, progress)
+        if not len(uniforms):
             return super()._proposals(status, uniforms, progress)
         if self._skip_unchanged:
             backend = self._compact_backend()
             if backend is None:
                 self._cuda_graph = self._compact_key = None
+                self._prepare_forward_replay()
+                if self._bounded_replay is not None:
+                    return self._bounded_replay(status, uniforms, progress, super()._proposals)
                 return super()._proposals(status, uniforms, progress)
+            self._forward_replay = self._forward_replay_key = None
+            self._bounded_replay = self._bounded_replay_key = None
             forward, batch = backend
             state = self.state
             net = state.ansatz[0]
@@ -267,6 +357,107 @@ class NeighborExchange(Metropolis):
         elif self._cuda_graph is None:
             self._cuda_graph = _ExchangeGraph(self, status, uniforms[0])
         return self._cuda_graph(status, uniforms, progress)
+
+
+class _BoundedExchangeReplay:
+    """Replay proposal groups and retry with the same random draws on overflow."""
+
+    def __init__(self, sampler, forward, capacity, batch):
+        self.sampler = sampler
+        self.forward = forward
+        self.capacity = capacity
+        self.batch = batch
+        self.overflow = torch.zeros((), dtype=torch.bool, device=sampler.state.device)
+        self.graph = None
+        self.disabled = False
+        self.consecutive_overflows = 0
+
+    def _advance(self, status, uniform, positions=None):
+        return self.sampler._advance_compact(status, uniform, positions, self.forward, self.batch,
+                                             capacity=self.capacity, overflow=self.overflow)
+
+    def __call__(self, status, uniforms, progress, fallback):
+        if self.disabled:
+            return fallback(status, uniforms, progress)
+        if self.graph is None:
+            try:
+                self.graph = _ExchangeGraph(self.sampler, status, uniforms[0], advance=self._advance)
+            except torch.cuda.OutOfMemoryError:
+                self.disabled = True
+                return fallback(status, uniforms, progress)
+
+        sampler = self.sampler
+        maximum = sampler.state._maximum
+        total = len(uniforms)
+        for start in range(0, total, _BOUNDED_PROPOSALS):
+            group = uniforms[start:start + _BOUNDED_PROPOSALS]
+            rng, scale = sampler.generator.get_state(), maximum.clone()
+            self.overflow.zero_()
+            proposed = self.graph(status, group)
+            if bool(self.overflow):
+                sampler.generator.set_state(rng)
+                maximum.copy_(scale)
+                self.consecutive_overflows += 1
+                if self.consecutive_overflows >= 2:
+                    self.disabled = True
+                    self.graph = None
+                    if progress is None:
+                        return fallback(status, uniforms[start:], None)
+
+                    def remaining(done, _):
+                        progress(start + done, total)
+
+                    return fallback(status, uniforms[start:], remaining)
+                status = fallback(status, group, None)
+            else:
+                self.consecutive_overflows = 0
+                status = proposed
+            if progress is not None:
+                torch.cuda.current_stream(uniforms.device).synchronize()
+                progress(start + len(group), total)
+        return status
+
+
+class _ExchangeForwardReplay:
+    """Replay one fixed size of the wave-function forward after eager compaction."""
+
+    def __init__(self, forward, capacity, full_only):
+        self.forward = forward
+        self.capacity = capacity
+        self.full_only = full_only
+        self.graph = None
+        self.failed = False
+
+    def _capture(self, net, spins):
+        device = spins.device
+        with torch.cuda.device(device):
+            inputs = spins.new_ones((self.capacity, spins.shape[1]))
+            inputs[:len(spins)].copy_(spins)
+            current = torch.cuda.current_stream(device)
+            stream = torch.cuda.Stream(device=device)
+            stream.wait_stream(current)
+            with torch.cuda.stream(stream):
+                self.forward(net, inputs)
+            current.wait_stream(stream)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=stream):
+                output = self.forward(net, inputs)
+        self.inputs, self.output, self.graph = inputs, output, graph
+
+    def __call__(self, net, spins):
+        count = len(spins)
+        minimum = self.capacity if self.full_only else self.capacity * 3 // 4
+        if self.failed or count < minimum or count > self.capacity:
+            return self.forward(net, spins)
+        if self.graph is None:
+            try:
+                self._capture(net, spins)
+            except torch.cuda.OutOfMemoryError:
+                self.failed = True
+                return self.forward(net, spins)
+        self.inputs[:count].copy_(spins)
+        self.graph.replay()
+        return self.output[:count].clone()
 
 
 class _ExchangeGraph:

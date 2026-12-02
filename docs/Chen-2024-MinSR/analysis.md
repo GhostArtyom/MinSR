@@ -3,7 +3,7 @@
 ## 论文信息与核心贡献
 
 - **标题**：Empowering deep neural quantum states through efficient optimization
-- **作者与单位**：Ao Chen、Markus Heyl；德国奥格斯堡大学电子关联与磁学中心。
+- **作者与单位**：Ao Chen & Markus Heyl, 德国奥格斯堡大学电子关联与磁学中心。
 - **发表**：*Nature Physics* **20**, 1476–1481（2024）；2024 年 7 月 1 日在线发表。
 - **原文**：[DOI: 10.1038/s41567-024-02566-1](https://doi.org/10.1038/s41567-024-02566-1)；[arXiv:2302.01941](https://arxiv.org/abs/2302.01941)。
 - **复现资源**：[MinSR 代码](https://github.com/ChenAo-Phys/MinSR)；[数据、权重与代码存档](https://doi.org/10.5281/zenodo.7657551)。
@@ -26,7 +26,7 @@ $$
 
 输入 $\sigma$ 是自旋构型，网络输出 $\psi_\theta(\sigma)$。变分蒙特卡洛（VMC）按 $p_\theta(\sigma)\propto|\psi_\theta(\sigma)|^2$ 采样，用局域能量估计 $E_\theta$，再更新参数。整个计算在经典计算机上进行，网络承载的是波函数本身。
 
-Carleo 与 Troyer 的 2017 年工作确立了这一框架。深网络继续增加表达能力，却引出了训练成本：适用于 NQS 的 SR 需要处理参数空间中的量子度量。若参数数目为 $N_p$，显式构造该矩阵需要 $N_p^2$ 级存储，稠密分解通常需要 $N_p^3$ 级运算。深网络的规模增长因此首先挑战优化器。
+Carleo & Troyer 的 2017 年工作确立了这一框架。深网络继续增加表达能力，却引出了训练成本：适用于 NQS 的 SR 需要处理参数空间中的量子度量。若参数数目为 $N_p$，显式构造该矩阵需要 $N_p^2$ 级存储，稠密分解通常需要 $N_p^3$ 级运算。深网络的规模增长因此首先挑战优化器。
 
 本文识别出一个关键结构：**当每步样本数 $N_s$ 小于参数数 $N_p$，当前批次能够约束的态变化方向远少于网络的参数方向。** 既然样本已经限定了有效信息维数，就可以在样本空间中完成同样的几何更新。（主文 Results；Fig. 1）
 
@@ -162,7 +162,7 @@ $$
 | 稠密分解 | $O(N_p^3)$ | $O(N_s^3)$ |
 | 核心适用关系 | 参数空间规模可控 | $N_p\gg N_s$ |
 
-表中的立方成本对应显式稠密 SR。SR 也可以采用矩阵自由的迭代求解：例如 Carleo–Troyer 使用基于 Lanczos 的 MINRES-QLP，无需显式保存完整度量矩阵。MinSR 的独特之处是直接改写求解所在的空间，并用样本核的谱分解控制有效方向。
+表中的立方成本对应显式稠密 SR。SR 也可以采用矩阵自由的迭代求解：例如 Carleo & Troyer 使用基于 Lanczos 的 MINRES-QLP，无需显式保存完整度量矩阵。MinSR 的独特之处是直接改写求解所在的空间，并用样本核的谱分解控制有效方向。
 
 因而 MinSR 线性代数部分的总成本为 $O(N_pN_s^2+N_s^3)$：固定每步样本数时，对参数数目呈线性增长。Extended Data Fig. 1 进一步比较直接求解、迭代求解与 MinSR 的时间、残差和训练轨迹；其百万参数训练对照使用 $N_s=10^4$。这组证据把代数改写与实际可训练规模联系起来。
 
@@ -242,23 +242,23 @@ $$
 
 这些结果采用了明确的外推约定：最大 $20\times20$ 方格的零方差斜率由较小系统的平均斜率估计；最大 $18\times18$ 三角格沿用 $12\times12$ 的斜率。因而文中误差条、有限尺寸拟合与这一经验假设应一起理解。三角格补充材料还给出自旋、二聚体结构因子及关联比；自旋关联比在 $J_2/J_1\approx0.063$ 附近交叉，二聚体关联比保持较小，为讨论自旋液体区间补充了能谱以外的证据。
 
-## 八、与 Carleo–Troyer、VGON 的联系
+## 八、与 Carleo & Troyer, VGON 的联系
 
 | 工作 | 学习对象 | 主要更新目标 | 为研究提供的能力 |
 |---|---|---|---|
-| Carleo–Troyer（2017） | 用 RBM 表示波函数振幅 | 通过 SR/VMC 优化能量，也研究动力学 | 建立可训练的神经量子态框架 |
-| Chen–Heyl（2024） | 深残差网络表示波函数振幅 | 在样本空间实现最小范数 SR 更新 | 使大规模深 NQS 的几何优化可行 |
+| Carleo & Troyer (2017) | 用 RBM 表示波函数振幅 | 通过 SR/VMC 优化能量，也研究动力学 | 建立可训练的神经量子态框架 |
+| Chen & Heyl (2024) | 深残差网络表示波函数振幅 | 在样本空间实现最小范数 SR 更新 | 使大规模深 NQS 的几何优化可行 |
 | VGON（2025） | 随机潜变量到候选解参数的映射 | 改善生成样本的物理目标与潜分布 | 训练后持续生成高质量解，探索多解结构 |
 
-Carleo–Troyer 赋予神经网络一个多体波函数角色，Chen–Heyl 则使这一角色能够由更深、更大的网络承担。VGON 研究的是另一层学习对象：生成器输出态或线路的参数，从而学习优质解分布。二者都借助物理目标训练，但 MinSR 的样本是自旋构型，VGON 的随机输入和生成样本则服务于候选解分布。
+Carleo & Troyer 赋予神经网络一个多体波函数角色，Chen & Heyl 则使这一角色能够由更深、更大的网络承担。VGON 研究的是另一层学习对象：生成器输出态或线路的参数，从而学习优质解分布。二者都借助物理目标训练，但 MinSR 的样本是自旋构型，VGON 的随机输入和生成样本则服务于候选解分布。
 
 对当前关注的基态与简并问题，这一区分直接决定方法用途。MinSR 可以高精度优化选定态或对称性扇区；VGON 更自然地组织重复采样与多个解。若将两种思路结合，一个有价值的研究问题是：生成器能否先提供结构化初值，再由态几何优化精修？这种组合需重新设计参数化和目标，本文提供的是可迁移的优化基础。
 
 ## 九、代表性参考与阅读落点
 
-1. **Carleo, G. & Troyer, M.（2017）**，*Solving the quantum many-body problem with artificial neural networks*，*Science* **355**, 602–606。[DOI: 10.1126/science.aag2302](https://doi.org/10.1126/science.aag2302)。本文 NQS、VMC 与 SR 训练路线的直接起点。
-2. **Sorella, S.（1998）**，*Green function Monte Carlo with stochastic reconfiguration*，*Physical Review Letters* **80**, 4558。[DOI: 10.1103/PhysRevLett.80.4558](https://doi.org/10.1103/PhysRevLett.80.4558)。SR 的基础工作，帮助理解量子态投影与参数更新的联系。
-3. **Nomura, Y. & Imada, M.（2021）**，*Dirac-type nodal spin liquid revealed by refined quantum many-body solver using neural-network wave function, correlation ratio, and level spectroscopy*，*Physical Review X* **11**, 031034。[DOI: 10.1103/PhysRevX.11.031034](https://doi.org/10.1103/PhysRevX.11.031034)。对应本文受挫方格的精度参照与低能谱物理背景。
+1. **Carleo, G. & Troyer, M. (2017)**, *Solving the quantum many-body problem with artificial neural networks*, *Science* **355**, 602–606。[DOI: 10.1126/science.aag2302](https://doi.org/10.1126/science.aag2302)。本文 NQS、VMC 与 SR 训练路线的直接起点。
+2. **Sorella, S. (1998)**, *Green function Monte Carlo with stochastic reconfiguration*, *Physical Review Letters* **80**, 4558。[DOI: 10.1103/PhysRevLett.80.4558](https://doi.org/10.1103/PhysRevLett.80.4558)。SR 的基础工作，帮助理解量子态投影与参数更新的联系。
+3. **Nomura, Y. & Imada, M. (2021)**, *Dirac-type nodal spin liquid revealed by refined quantum many-body solver using neural-network wave function, correlation ratio, and level spectroscopy*, *Physical Review X* **11**, 031034。[DOI: 10.1103/PhysRevX.11.031034](https://doi.org/10.1103/PhysRevX.11.031034)。对应本文受挫方格的精度参照与低能谱物理背景。
 
 本文最值得带走的是一个可复用的算法原则：**当变分参数远多于采样约束时，可以保留态空间几何，把求解放到样本空间，并用最小范数原则确定参数更新。** 在这里，这一原则使深 NQS 的规模增长转化为实质性的能量改善，也让高精度变分计算能够进一步回答二维受挫磁体的低能物理问题。
 

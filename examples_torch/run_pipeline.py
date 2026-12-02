@@ -48,6 +48,7 @@ class Config:
     diagnostics: bool = False
     architecture: str = "ressum"
     attention_heads: int = 4
+    attention_blocks: int = 1
 
     def __post_init__(self):
         if self.architecture not in ARCHITECTURES:
@@ -58,8 +59,12 @@ class Config:
             object.__setattr__(self, "depth", 4 if pure_transformer else 16)
         if self.channels is None:
             object.__setattr__(self, "channels", 32 if pure_transformer else 16)
+        cuda = str(self.device).partition(":")[0] == "cuda"
         if self.max_parallel is None:
-            object.__setattr__(self, "max_parallel", 128 if has_attention else 32768)
+            cap = 32768
+            if has_attention:
+                cap = 1024 if cuda and self.L <= 10 and self.channels <= 32 and self.attention_heads <= 4 else 128
+            object.__setattr__(self, "max_parallel", cap)
         if has_attention and self.jacobian_batch is None and str(self.device).partition(":")[0] == "cpu":
             object.__setattr__(self, "jacobian_batch", 2)
         if self.L < 2 or self.L % 2:
@@ -74,6 +79,11 @@ class Config:
             raise ValueError("Transformer requires at least two channels.")
         if has_attention and (self.attention_heads < 1 or self.channels % self.attention_heads):
             raise ValueError("channels must be divisible by positive attention_heads.")
+        if self.architecture == "conv-transformer":
+            if not 1 <= self.attention_blocks <= max(1, self.depth // 2 - 1):
+                raise ValueError("attention_blocks must fit between the convolution residual blocks.")
+        elif self.attention_blocks != 1:
+            raise ValueError("attention_blocks is only available for ConvTransformer.")
         if self.jacobian_batch is not None and self.jacobian_batch < 1:
             raise ValueError("jacobian_batch must be positive.")
         if self.projected_forward_batch is not None and self.projected_forward_batch < 1:
@@ -96,6 +106,8 @@ class Config:
             del options["kernel_size"]
         if self.architecture != "ressum":
             options.update(architecture=self.architecture, attention_heads=self.attention_heads)
+        if self.architecture == "conv-transformer" and self.attention_blocks != 1:
+            options["attention_blocks"] = self.attention_blocks
         return options
 
     def sampling(self, thermal_steps, sweep_steps, *, measurement=False):
@@ -135,8 +147,11 @@ def add_common_options(parser, defaults=Config()):
                         help=f"Feature width ({defaults.architecture}: {defaults.channels}).")
     parser.add_argument("--attention-heads", type=int, default=defaults.attention_heads,
                         help="Number of attention heads (default: 4).")
+    parser.add_argument("--attention-blocks", type=int, default=defaults.attention_blocks,
+                        help="Global attention blocks inserted into ConvTransformer (default: 1).")
     parser.add_argument("--max-parallel", type=int,
-                        help="Maximum forward batch in orbit members (ResSum: 32768, attention models: 128).")
+                        help="Maximum forward batch in orbit members (ResSum: 32768, "
+                             "small CUDA attention models: 1024, other attention models: 128).")
     parser.add_argument("--projected-forward-batch", type=int, default=defaults.projected_forward_batch,
                         help="Set the projected CUDA sampling batch in orbit members.")
     parser.add_argument("--local-energy-forward-batch", type=int, default=defaults.local_energy_forward_batch,
@@ -148,7 +163,8 @@ def add_common_options(parser, defaults=Config()):
     parser.add_argument("--projected-periodic-conv", action=argparse.BooleanOptionalAction,
                         default=defaults.projected_periodic_conv)
     parser.add_argument("--projected-local-energy-graph", action=argparse.BooleanOptionalAction,
-                        default=defaults.projected_local_energy_graph)
+                        default=defaults.projected_local_energy_graph,
+                        help="Replay local-energy batches in projected training and in ordinary Transformer training.")
     parser.add_argument("--projected-exchange-graph", action=argparse.BooleanOptionalAction,
                         default=defaults.projected_exchange_graph)
     parser.add_argument("--ordinary-periodic-conv", action=argparse.BooleanOptionalAction,

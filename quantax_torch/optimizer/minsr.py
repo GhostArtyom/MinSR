@@ -14,10 +14,12 @@ from .solver import minsr_pinv_eig
 from .tdvp import TDVP, _stack_components
 from ..nn import Sequential
 from ..nn._cuda_support import periodic_cuda_issue
+from ..nn.transformer import _ConvTransformerBlock
 from ..sampler import Samples
 
 
 _DERIVATIVE_CACHE_BYTES = 320 * 2**20
+_HOST_JACOBIAN_BLOCK_BYTES = 2 * 2**30
 
 
 def _cuda_memory(device):
@@ -54,7 +56,7 @@ def _active_params(module):
     return {name: p.detach() for name, p in module.named_parameters() if p.requires_grad}
 
 
-def _block_layers(net):
+def _block_layers(net, *, split_conv_attention=False):
     if not _active_params(net):
         return Sequential([]), [], net
     if not isinstance(net, Sequential):
@@ -63,11 +65,17 @@ def _block_layers(net):
     width = math.isqrt(len(active))
     start = active[0]
     prefix = net[:start]
+    ends = {active[min(i, len(active) - 1)] + 1 for i in range(width - 1, len(active) + width - 1, width)}
+    if split_conv_attention:
+        # Keep periodic convolutions eligible for the batched ResSum VJP.
+        for i in active:
+            if type(net[i]) is _ConvTransformerBlock:
+                ends.update((i, i + 1))
     blocks = []
-    for index in range(width - 1, len(active) + width - 1, width):
-        end = active[min(index, len(active) - 1)] + 1
-        blocks.append(net[start:end])
-        start = end
+    for end in sorted(ends):
+        if any(start <= i < end for i in active):
+            blocks.append(net[start:end])
+            start = end
     return prefix, blocks, net[start:]
 
 
@@ -85,8 +93,9 @@ class MinSR(TDVP):
 
     ``jacobian_batch`` bounds the number of sampled configurations in a
     derivative batch. When omitted, CUDA chooses it from allocator headroom
-    and estimated temporary storage. Gram construction and the solve use
-    all samples in double precision.
+    and estimated temporary storage. Single-GPU real FP32 derivatives that
+    exceed the CUDA memory budget are cached on the host. Gram construction
+    and the solve use all samples in double precision.
 
     ``energy_spike_guard`` centers the right-hand side at the reweighted
     mean when the two energy means differ by more than three weighted
@@ -108,7 +117,8 @@ class MinSR(TDVP):
         self.jacobian_batch = jacobian_batch
         self._logger = logger if logger is not None else logging.getLogger(__name__)
         self.process_group = process_group
-        self._layers = tuple(_block_layers(net) for net in state.ansatz)
+        self._layers = tuple(_block_layers(net, split_conv_attention=state.device.type == "cuda")
+                             for net in state.ansatz)
         self._complex_params = any(p.is_complex() for p in state.parameters())
         complex_derivatives = self.vs_type == 2 or self._complex_params or state.dtype.is_complex
         self._derivative_dtype = torch.complex128 if complex_derivatives else torch.float64
@@ -124,7 +134,7 @@ class MinSR(TDVP):
         self._jacobian_batch_limit = None
         self._last_jacobian_batch = None
 
-    def _derivative_batch(self, spins):
+    def _derivative_batch(self, spins, *, host_cache=False):
         count = len(spins)
         cap = min(count, self._jacobian_batch_limit or count)
         if self.jacobian_batch is not None:
@@ -148,7 +158,9 @@ class MinSR(TDVP):
         activations = 2 * (len(blocks) + 4) * feature_bytes
         block_row = widest_block * derivative_bytes
         centering = 2 * widest_block * self._derivative_dtype.itemsize
-        native_rows = total_params * derivative_bytes
+        if host_cache:
+            centering = min(centering, 2 * _HOST_JACOBIAN_BLOCK_BYTES // count)
+        native_rows = 0 if host_cache else total_params * derivative_bytes
         budget = available - total // 10
 
         # A full batch streams parameter blocks. Native derivatives can
@@ -244,7 +256,11 @@ class MinSR(TDVP):
             upstream_imag = back_imag[1] if propagate else torch.empty(0, device=x.device)
             return torch.complex(grad_real, grad_imag), upstream_real, upstream_imag
 
-        batched = vmap(backward_one)
+        chunk = None
+        if (x.is_cuda and self.state.max_parallel is not None and type(block) is Sequential
+                and any(type(layer) is _ConvTransformerBlock for layer in block)):
+            chunk = max(1, self.state.max_parallel // x.shape[1])
+        batched = vmap(backward_one, chunk_size=chunk)
         if delta_imag is None:
             jac, real = batched(x, delta_real)
             return jac, real, None
@@ -266,23 +282,25 @@ class MinSR(TDVP):
                                              propagate=j > 0 and block_index > first_block)
                 yield block_index, jac
 
-    def _native_jacobian_blocks(self, spins, first_block=0):
+    def _native_jacobian_blocks(self, spins, first_block=0, *, host_cache=False):
         spins = torch.as_tensor(spins, device=self.state.device)
         nsamples = len(spins)
-        batch_size = self._derivative_batch(spins)
+        batch_size = self._derivative_batch(spins, host_cache=host_cache)
         self._last_jacobian_batch = batch_size
         if batch_size >= nsamples:
-            yield from self._differentiate(spins, first_block)
+            for i, jac in self._differentiate(spins, first_block):
+                yield i, jac.cpu() if host_cache else jac
             return
 
         # Keep only this sample batch's activations. Write its derivatives
         # into full-size parameter blocks before centering across samples.
         blocks = {}
+        device = "cpu" if host_cache else spins.device
         for start in range(0, nsamples, batch_size):
             end = min(start + batch_size, nsamples)
             for i, jac in self._differentiate(spins[start:end], first_block):
                 if i not in blocks:
-                    blocks[i] = jac.new_empty((nsamples, jac.shape[1]))
+                    blocks[i] = jac.new_empty((nsamples, jac.shape[1]), device=device)
                 blocks[i][start:end].copy_(jac)
         for i in tuple(blocks):
             yield i, blocks.pop(i)
@@ -292,7 +310,24 @@ class MinSR(TDVP):
         for i, jac in self._native_jacobian_blocks(spins):
             yield i, jac.to(self._derivative_dtype)
 
+    def _host_jacobian_blocks(self, spins):
+        # Each tile retains every sample for centering and cross-sample products.
+        bytes_per_column = max(1, len(spins)) * self._derivative_dtype.itemsize
+        width = max(1, _HOST_JACOBIAN_BLOCK_BYTES // bytes_per_column)
+        for i, jac in self._native_jacobian_blocks(spins, host_cache=True):
+            # Gram and the cached adjoint both reverse this iteration order.
+            for tile in reversed(jac.split(width, dim=1)):
+                yield i, tile
+
     def _normalized_block(self, jac, weight, *, with_mean=False):
+        if jac.device.type == "cpu" and weight.is_cuda:
+            # The host cache owns FP32 data. Center a fresh FP64 copy in place
+            # so GPU storage scales with one parameter block and its reduction.
+            jac = jac.contiguous().to(weight.device).to(self._derivative_dtype)
+            mean = (jac * weight[:, None]).mean(dim=0) if with_mean else None
+            weight = weight.to(jac.real.dtype)
+            jac.sub_(jac.mean(dim=0)).mul_((weight[:, None] / len(weight)).sqrt())
+            return (jac, mean) if with_mean else jac
         if (type(self) is MinSR and self.vs_type == 0 and self._derivative_dtype == torch.float64
                 and jac.is_cuda and jac.dtype in (torch.float32, torch.float64) and jac.is_contiguous()
                 and 512 <= len(jac) <= 1024 and jac.shape[1] >= 4096 and not jac.is_neg()
@@ -316,7 +351,7 @@ class MinSR(TDVP):
         block = _stack_components(centered) if self.vs_type == 2 else centered
         return (block, mean) if with_mean else block
 
-    def get_Tmat(self, samples, *, _blocks=None, _native_cache=False, _retain_before=None):
+    def get_Tmat(self, samples, *, _blocks=None, _native_cache=False, _retain_before=None, _host_cache=False):
         size = samples.nsamples * (2 if self.vs_type == 2 else 1)
         dtype = self._gram_dtype
         T = torch.zeros((size, size), device=self.state.device, dtype=dtype)
@@ -334,9 +369,14 @@ class MinSR(TDVP):
         backend = "full GEMM"
         mirror = False
         lower_only = False
-        blocks = self._native_jacobian_blocks if _native_cache else self.jacobian_blocks
+        if _host_cache:
+            blocks = self._host_jacobian_blocks(samples.spins)
+        elif _native_cache:
+            blocks = self._native_jacobian_blocks(samples.spins)
+        else:
+            blocks = self.jacobian_blocks(samples.spins)
         weight = samples.reweight_factor
-        for i, raw in blocks(samples.spins):
+        for i, raw in blocks:
             owned = i % world == rank
             if owned and type(self) is MinSR:
                 block, mean = self._normalized_block(raw, weight, with_mean=True)
@@ -368,6 +408,7 @@ class MinSR(TDVP):
                     self._gram_backends.add("full GEMM")
                 if _blocks is not None and (_retain_before is None or i < _retain_before):
                     _blocks.append(raw if _native_cache else block)
+                del block
         if not means:
             raise ValueError("MinSR requires trainable parameters.")
         if lower_only or mirror:
@@ -435,11 +476,14 @@ class MinSR(TDVP):
         params = tuple(self.state.parameters())
         elements = samples.nsamples * sum(p.numel() for p in params)
         budget = self._cache_budget(samples, element_size)
+        fp32 = self._derivative_dtype == torch.float64 and all(p.dtype == torch.float32 for p in params)
+        if fp32 and elements * 4 > max(budget, _DERIVATIVE_CACHE_BYTES):
+            return "host", None
         if self._cache_limit is not None:
             budget = min(budget, self._cache_limit)
         if elements * element_size <= min(budget, _DERIVATIVE_CACHE_BYTES):
             return "normalized", None
-        if self._derivative_dtype != torch.float64 or not all(p.dtype == torch.float32 for p in params):
+        if not fp32:
             return None, None
         if elements * 4 <= budget:
             return "native", None
@@ -507,9 +551,11 @@ class MinSR(TDVP):
             step = self.solve(samples, T, Ebar)
         else:
             blocks = []
-            native = cache == "native"
-            T = self.get_Tmat(samples, _blocks=blocks, _native_cache=native, _retain_before=retain_before)
+            native = cache in ("native", "host")
+            T = self.get_Tmat(samples, _blocks=blocks, _native_cache=native, _retain_before=retain_before,
+                              _host_cache=cache == "host")
             v = self._solve(T, Ebar)
+            del T
             step_blocks = []
             while blocks:
                 block = blocks.pop()

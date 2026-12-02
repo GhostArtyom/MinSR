@@ -108,6 +108,10 @@ class Variational(State):
 
     @torch.no_grad()
     def __call__(self, spins, ref_states=None):
+        evaluate = self._raw if self.inference_fn is None else self._inference
+        return self._batched_evaluate(spins, evaluate)
+
+    def _batched_evaluate(self, spins, evaluate):
         spins = torch.as_tensor(spins, device=self.device)
         shape = spins.shape[:-1]
         spins = spins.reshape(-1, self.nsites)
@@ -115,7 +119,6 @@ class Variational(State):
             return torch.empty(shape, dtype=self.dtype, device=self.device)
         cap = self.forward_batch
         batch = len(spins) if cap is None else cap // self.nsymm
-        evaluate = self._raw if self.inference_fn is None else self._inference
         psi = torch.cat([evaluate(s) for s in spins.split(batch)]).reshape(shape)
         self._record_maximum(psi)
         return psi

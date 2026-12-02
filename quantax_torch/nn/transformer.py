@@ -10,6 +10,10 @@ from ..global_defs import get_generator, get_lattice, get_params_dtype, is_defau
 from ..sites import Grid
 
 
+def _fused_attention_shape(sites, head_width):
+    return 32 <= sites <= 128 and 1 <= head_width <= 16
+
+
 class _PeriodicTransformerBlock(nn.Module):
     def __init__(self, channels, heads, extent, *, square_symmetry=False, generator=None):
         super().__init__()
@@ -41,30 +45,50 @@ class _PeriodicTransformerBlock(nn.Module):
             displacement = major * (major + 1) // 2 + minor
             distances = extent // 2 + 1
             bias = torch.empty(heads, distances * (distances + 1) // 2, dtype=dtype)
-            # A uniform bias initially erases geometry from a site-only embedding.
             generator = get_generator(bias.device) if generator is None else generator
-            nn.init.normal_(bias, std=0.1, generator=generator)
+            nn.init.normal_(bias, generator=generator)
+            # Start different heads on different distance shells. A log(N)
+            # bonus lets one shell compete with the N sites in a softmax row.
+            head = torch.arange(heads)
+            shell = head % min(4, bias.shape[1])
+            bias[head, shell] += math.log(extent**2)
         else:
             displacement = delta_row * extent + delta_col
             bias = torch.zeros(heads, extent**2, dtype=dtype)
         self.register_buffer("displacement", displacement, persistent=False)
         self.relative_bias = nn.Parameter(bias)
 
-    def forward(self, tokens):
-        qkv = self.qkv(self.attention_norm(tokens))
+    def _torch_attention(self, qkv, softmax_fn=None):
         # [..., sites, 3, heads, width] -> [..., heads, 3, sites, width]
-        qkv = qkv.unflatten(-1, (3, self.heads, self.head_width)).transpose(-4, -2)
-        query, key, value = qkv.unbind(-3)
-        logits = (query @ key.transpose(-1, -2)) * self.scale
-        attention = (logits + self.relative_bias[:, self.displacement]).softmax(dim=-1)
-        mixed = (attention @ value).transpose(-3, -2).flatten(-2)
+        split = qkv.unflatten(-1, (3, self.heads, self.head_width)).transpose(-4, -2)
+        query, key, value = split.unbind(-3)
+        logits = query @ key.transpose(-1, -2)
+        bias = self.relative_bias[:, self.displacement]
+        if softmax_fn is None:
+            attention = (logits * self.scale + bias).softmax(dim=-1)
+        else:
+            attention = softmax_fn(logits, bias, self.scale)
+        return (attention @ value).transpose(-3, -2).flatten(-2)
+
+    def forward(self, tokens, *, project_fn=None, attention_fn=None, finish_fn=None):
+        qkv = None if project_fn is None else project_fn(self, tokens)
+        if qkv is None:
+            qkv = self.qkv(self.attention_norm(tokens))
+        mixed = None if attention_fn is None else attention_fn(self, qkv)
+        if mixed is None:
+            mixed = self._torch_attention(qkv)
+        if finish_fn is not None:
+            result = finish_fn(self, tokens, mixed)
+            if result is not None:
+                return result
         tokens = tokens + self.project(mixed)
         return tokens + self.mlp(self.mlp_norm(tokens))
 
 
 class _ConvTransformerBlock(_PeriodicTransformerBlock):
-    def forward(self, features):
-        tokens = super().forward(features.flatten(-2).transpose(-1, -2))
+    def forward(self, features, *, project_fn=None, attention_fn=None, finish_fn=None):
+        tokens = super().forward(features.flatten(-2).transpose(-1, -2),
+                                 project_fn=project_fn, attention_fn=attention_fn, finish_fn=finish_fn)
         return tokens.transpose(-1, -2).reshape_as(features)
 
 
@@ -80,13 +104,21 @@ def _square_extent(name, channels, attention_heads):
     return lattice.shape[0]
 
 
-def ConvTransformer(depth, channels, kernel_size, use_sinh=True, *, attention_heads=4, generator=None):
-    """ResSum with a global attention block on a periodic square grid."""
+def ConvTransformer(depth, channels, kernel_size, use_sinh=True, *, attention_heads=4,
+                    attention_blocks=1, generator=None):
+    """ResSum with global attention between groups of periodic convolutions."""
     extent = _square_extent("ConvTransformer", channels, attention_heads)
+    residual_blocks = depth // 2
+    if not 1 <= attention_blocks <= max(1, residual_blocks - 1):
+        raise ValueError("attention_blocks must fit between the convolution residual blocks.")
     net = ResSum(depth, channels, kernel_size, use_sinh=use_sinh, generator=generator)
-    block = _ConvTransformerBlock(channels, attention_heads, extent, generator=generator)
-    net.insert(1 + max(1, depth // 4), block)
+    for i in range(attention_blocks):
+        after = max(1, (i + 1) * residual_blocks // (attention_blocks + 1))
+        block = _ConvTransformerBlock(channels, attention_heads, extent, generator=generator)
+        net.insert(1 + after + i, block)
     net.config.update(architecture="conv-transformer", attention_heads=attention_heads)
+    if attention_blocks != 1:
+        net.config["attention_blocks"] = attention_blocks
     return net
 
 

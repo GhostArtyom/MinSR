@@ -85,13 +85,13 @@ ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 | 配置 | 用途 |
 | --- | --- |
 | `projected_forward_batch` | 按展开后的对称轨道成员设置采样前向批量，受 `max_parallel` 限制。压缩采样按完整轨道向下取整。CUDA ResSum 默认用 4096。 |
-| `local_energy_forward_batch` | 单独固定局域能量的前向批量，按轨道成员计数，须容纳整数个轨道且至多为 `max_parallel`。同时设置 `projected_forward_batch` 时，采样使用自己的批量。 |
-| `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练的专用周期卷积前向。 |
-| `projected_local_energy_graph` | 对称阶段的局域能量整批前向重放。 |
-| `projected_exchange_graph` | 对称阶段的压缩交换提议重放。 |
+| `local_energy_forward_batch` | 单独设置局域能量前向批量，按轨道成员计，须为轨道大小的整数倍且至多为 `max_parallel`。纯 Transformer 启用局域能量重放时，自动批量至多为 512。 |
+| `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练中 ResSum、卷积 Transformer 的专用周期卷积前向。注意力融合独立分派。 |
+| `projected_local_energy_graph` | 控制对称训练、测量及两种 Transformer 普通训练中的局域能量 CUDA Graph 重放。 |
+| `projected_exchange_graph` | 控制 ResSum 和卷积 Transformer 在对称训练、测量中的采样 CUDA Graph 重放。 |
 | `eigh_backend` | 训练进程的 CUDA 线性代数后端偏好。省略或传入 `default` 时采用 PyTorch 默认分派，`cusolver` 和 `magma` 分别优先使用 cuSOLVER 和 MAGMA。日志显示当前偏好。大型 FP64 求解在可用显存偏低时可释放空闲缓存，显式选择 MAGMA 时跳过这一步。 |
 
-周期卷积、对称性局域能量重放和压缩交换提议重放在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量复用整批的 CUDA Graph，余数走普通前向。压缩采样默认把所有链放入同一张 CUDA Graph，图内仍按采样前向批量执行。捕获单图时若显存分配失败，则分组重放。实际路径可查训练日志和测量摘要。[实现改进](implementation-improvements.md#pytorch-实现优化)
+专用前向核在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量重放需要兼容的前向实现，整批复用 CUDA Graph，尾批直接求值。ResSum 的压缩采样会先尝试用一张图处理所有链，显存不足时再分组重放。卷积 Transformer 通常重放固定批量的采样前向，部分普通训练配置可以重放完整提议。实际路径可查训练日志和测量摘要。[CUDA 分派](../examples_torch/workflows.py) · [采样重放](../quantax_torch/sampler/metropolis.py)
 
 ## 数值验收
 

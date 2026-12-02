@@ -1,12 +1,14 @@
 """Optional CUDA kernels for ResSum inference; convolution uses IEEE FP32."""
 
 import math
+from functools import cache
 
 import torch
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from ._cuda_support import cuda_capability
 from .activation import Exp, Scale, SinhShift
 from .modules import Conv, Sequential
 from .nqs_layers import ConvSymmetrize, ReshapeConv
@@ -51,7 +53,7 @@ def _periodic_conv(X, W, B, Y, RES, Y_NEXT, next_scale, COUNT, start, npositions
                    C: tl.constexpr, KH: tl.constexpr, KW: tl.constexpr,
                    TOP: tl.constexpr, LEFT: tl.constexpr, BN: tl.constexpr,
                    HAS_BIAS: tl.constexpr, RELU: tl.constexpr, RES_CHANNELS: tl.constexpr,
-                   PREPARE_NEXT: tl.constexpr):
+                   PREPARE_NEXT: tl.constexpr, UNROLL_3X3: tl.constexpr = False):
     # One implicit GEMM row per output site. Wrap during the load instead of
     # materializing a padded tensor. Walk one 16-channel tile of one tap at a time.
     if ORBIT:
@@ -66,7 +68,17 @@ def _periodic_conv(X, W, B, Y, RES, Y_NEXT, next_scale, COUNT, start, npositions
         tiles: tl.constexpr = (C + 15) // 16
         valid_out = out < C if C % BN else tl.full((BN,), True, tl.int1)
         acc = tl.full((64, BN), 0, tl.float32)
-        if C == 64 and KH == 3 and KW == 3:
+        if UNROLL_3X3:
+            # The 3x3 taps offset each coordinate by at most one site.
+            # Use at most one wrap, keeping FP32 accumulation in tap order.
+            for tap in tl.static_range(9):
+                h = row + (tap // 3 - 1)
+                w = col + (tap % 3 - 1)
+                h = tl.where(h < 0, h + H, tl.where(h >= H, h - H, h))
+                w = tl.where(w < 0, w + WIDE, tl.where(w >= WIDE, w - WIDE, w))
+                pos = ((lattice * H + h) * WIDE + w) * C
+                acc = _conv_channels(X, W, acc, pos, out, tap, 0, site < npositions, valid_out, C)
+        elif C == 64 and KH == 3 and KW == 3:
             # Reuse the wrapped site offsets across channel tiles while
             # retaining the original tap order and IEEE FP32 accumulation.
             for tap in range(KH * KW):
@@ -146,6 +158,11 @@ def _stem(conv, x, active):
     return result.permute(0, 3, 1, 2)
 
 
+@cache
+def _unroll_3x3_device(device):
+    return cuda_capability(device) == (8, 9)
+
+
 def _convolve(conv, x, *, relu=False, residual=None, next_denominator=None, active=(None, 0, 0)):
     compatible = not (
         type(conv) is not Conv or x.ndim != 4 or not len(x) or conv.weight.ndim != 4
@@ -180,11 +197,13 @@ def _convolve(conv, x, *, relu=False, residual=None, next_denominator=None, acti
     next_scale = 1.0 / next_denominator if next_denominator is not None else 0.0
     npositions = len(x) * height * width
     bn = min(64, max(16, triton.next_power_of_2(channels)))
+    unroll = (not active[2] and (height, width, channels, kh, kw, top, left) == (10, 10, 16, 3, 3, 1, 1)
+              and _unroll_3x3_device(x.device))
     _periodic_conv[(triton.cdiv(npositions, 64), triton.cdiv(channels, bn))](
         features, weights, conv.bias, result, skip, prepared, next_scale,
         *active[:2], npositions, active[2], height, width, channels,
         kh, kw, top, left, bn, conv.bias is not None, relu,
-        0 if residual is None else residual.shape[1], prepared is not None, num_warps=2,
+        0 if residual is None else residual.shape[1], prepared is not None, unroll, num_warps=4 if unroll else 2,
     )
     result = result.permute(0, 3, 1, 2)
     return result if prepared is None else (result, prepared.permute(0, 3, 1, 2))
@@ -297,6 +316,8 @@ def _fused_blocks(layers):
 
 def _run_blocks(x, blocks, active):
     y = x / blocks[0]._input_scale
+    if blocks[0].nblock:
+        y = y.relu()
     for i, block in enumerate(blocks):
         hidden = _convolve(block.conv1, y, relu=True, active=active)
         if i + 1 == len(blocks):

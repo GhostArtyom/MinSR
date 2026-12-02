@@ -1,16 +1,16 @@
 # MinSR 复现记录
 
-本文按体系记录 MinSR 的训练和测量，并与 Chen 和 Heyl 的[论文](Chen-2024-MinSR/paper.pdf)结果对照。
+本文按体系记录 MinSR 的训练和测量，并与 Chen & Heyl 的[论文](Chen-2024-MinSR/paper.pdf)结果对照。
 
 ## 10×10 周期方格
 
-体系有 100 个自旋 1/2 格点，$J_1=1$、$J_2=0.5$。普通训练、对称训练和测量均使用 `msr=True`，在 Marshall 符号基底下计算。两张结果表中的 $E/N$ 采用论文的自旋算符口径，总能量和中心方差采用 Pauli 口径。[能量与方差换算](project-overview.md#能量与方差换算)
+体系有 100 个自旋 1/2 格点，$J_1=1$、$J_2=0.5$。普通训练、对称训练和测量均使用 `msr=True`，在 Marshall 符号基底下计算。两张结果表中的 $E/N$ 采用论文的自旋算符口径，总能量和中心方差采用 Pauli 口径。[能量与方差换算](project-overview.md#能量与方差换算) · [训练能量、中心方差与基态判据](nqs-ground-state-diagnostics.md)
 
 ### 论文结果和模型配置
 
 ![10×10 方格上各方法的相对能量误差随参数量的变化](Chen-2024-MinSR/images/fig-02b-j1j2-10x10.jpg)
 
-图源：[Chen 和 Heyl，论文图 2b](Chen-2024-MinSR/paper.pdf)。横轴是可训练参数量，纵轴是相对能量误差；下表列的是能量值。
+图源：[Chen & Heyl, 论文图 2b](Chen-2024-MinSR/paper.pdf)。横轴是可训练参数量，纵轴是相对能量误差；下表列的是能量值。
 
 下表对应论文图 2b 的 ResNet2（MinSR）。测量脚本 [`measure.py`](../examples/measure.py) 列出了网络结构、可训练参数量和对应的权重文件。每格点能量取自 [`Fig2b.csv`](../data/Fig2b.csv)，最佳变分结果的不确定度和基态参考值来自论文扩展数据表 1。三种网络均为实值 `ResSum`，卷积核为 $3\times3$，均设置 `use_sinh=True`。[末层激活与波函数符号](project-overview.md#波函数的网络表示)
 
@@ -75,7 +75,7 @@ RTX 4090 的实验均使用种子 2347，采样和局域能量前向均为 4096 
 
 ![MinSR、SGD 和 Adam 的相对能量误差随训练迭代次数的变化](Chen-2024-MinSR/images/extended-data-fig-01c-training-convergence.jpg)
 
-图源：[Chen 和 Heyl，论文扩展数据图 1c](Chen-2024-MinSR/paper.pdf#page=11)。曲线对应约 100 万参数的 ResNet2，使用 10000 个蒙特卡洛样本。
+图源：[Chen & Heyl, 论文扩展数据图 1c](Chen-2024-MinSR/paper.pdf#page=11)。曲线对应约 100 万参数的 ResNet2，使用 10000 个蒙特卡洛样本。
 
 下表的论文设置取自随论文发布的原始示例，复现列采用短程训练对照的步数和样本数。两个训练示例默认用 16 层、16 通道。测量示例默认直接读取仓库自带的预设 1 权重，可独立运行。[train.py](../examples/train.py) · [train_symm.py](../examples/train_symm.py) · [measure.py](../examples/measure.py) · [run_pipeline.py](../examples/run_pipeline.py)
 

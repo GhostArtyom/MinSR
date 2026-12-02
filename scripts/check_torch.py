@@ -173,9 +173,10 @@ def check_transformer(architecture="conv-transformer"):
     from examples_torch.workflows import _system
 
     pure = architecture == "transformer"
-    config = Config(L=4, depth=2 if pure else 4, channels=8 if pure else 4, architecture=architecture, attention_heads=2,
-                    device="cpu", seed=42, max_parallel=64)
-    assert Config(architecture=architecture).max_parallel == 128
+    config = Config(L=4, depth=2 if pure else 6, channels=8 if pure else 4, architecture=architecture, attention_heads=2,
+                    attention_blocks=1 if pure else 2, device="cpu", seed=42, max_parallel=64)
+    assert Config(architecture=architecture).max_parallel == 1024
+    assert Config(architecture=architecture, device="cpu").max_parallel == 128
     assert config.jacobian_batch == 2
     hamiltonian, ordinary = _system(config, False)
     spins = torch.as_tensor(configurations())
@@ -183,6 +184,8 @@ def check_transformer(architecture="conv-transformer"):
     if pure:
         assert not any(isinstance(layer, qtx.nn.Conv) for layer in ordinary.ansatz[0].modules())
         assert (ordinary(spins).amax() - ordinary(spins).amin()) > 1e-6
+    else:
+        assert ordinary.ansatz[0].config == config.network
     with torch.no_grad():
         # Exercise translation symmetry with learned biases as well as zero initialization.
         bias = ordinary.ansatz[0][2].relative_bias
@@ -228,6 +231,32 @@ def check_transformer(architecture="conv-transformer"):
         state.update(config.step_size * step)
         assert not torch.equal(weights, state.get_params_flatten())
     print(f"CPU {architecture} symmetry, checkpoint, local energy, Jacobian and MinSR checks passed.")
+    if pure:
+        check_transformer_initial_update()
+
+
+def check_transformer_initial_update():
+    import torch
+    import quantax_torch as qtx
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+
+    config = Config(L=4, architecture="transformer", device="cpu", nsamples=64, jacobian_batch=16)
+    hamiltonian, state = _system(config, False)
+    generator = torch.Generator().manual_seed(config.seed)
+    order = torch.rand((config.nsamples, state.nsites), generator=generator).argsort(dim=1)
+    spins = 2 * (order < state.nsites // 2).to(torch.int8) - 1
+    optimizer = qtx.optimizer.MinSR(state, hamiltonian, jacobian_batch=config.jacobian_batch,
+                                   energy_spike_guard=True)
+    samples = qtx.sampler.Samples(spins, state(spins), reweight=1.0)
+    step = config.step_size * optimizer.get_step(samples)
+    # The old near-uniform position bias produces a step norm above 0.6
+    # on these inputs. Allow room for numerical variation around 0.04.
+    assert step[1:].norm().item() < 0.15
+    state.update(step)
+    samples = qtx.sampler.Samples(spins, state(spins), reweight=1.0)
+    assert bool(optimizer.get_step(samples).isfinite().all())
+    print("CPU pure Transformer default-step initialization check passed.")
 
 
 def _exchange_pair(state, spins, *, compact=False, reweight=1.0):
@@ -244,7 +273,7 @@ def _exchange_pair(state, spins, *, compact=False, reweight=1.0):
     )
 
 
-def _check_exchange_sweep(eager, captured):
+def _check_exchange_sweep(eager, captured, *, rtol=1e-10, atol=1e-13):
     import torch
 
     maximum = captured.state._maximum
@@ -254,8 +283,8 @@ def _check_exchange_sweep(eager, captured):
     maximum.zero_()
     actual = captured.sweep()
     torch.testing.assert_close(actual.spins, expected.spins, rtol=0, atol=0)
-    torch.testing.assert_close(actual.wave_function, expected.wave_function, rtol=1e-10, atol=1e-13)
-    torch.testing.assert_close(maximum, expected_max, rtol=1e-10, atol=1e-13)
+    torch.testing.assert_close(actual.wave_function, expected.wave_function, rtol=rtol, atol=atol)
+    torch.testing.assert_close(maximum, expected_max, rtol=rtol, atol=atol)
     assert torch.equal(captured.generator.get_state(), eager.generator.get_state())
     return actual
 
@@ -299,6 +328,7 @@ def check_cuda_fast_paths():
         _check_exchange_sweep(eager, compacted)
     print("CUDA local energy, ordinary Jacobian and exchange replay agree with their references.")
 
+    check_cuda_transformer_inference()
     # The cache check compares independent FP32 backward passes exactly.
     deterministic = torch.backends.cudnn.deterministic
     torch.backends.cudnn.deterministic = True
@@ -321,6 +351,142 @@ def check_cuda_fast_paths():
     check_projected_local_energy_replay()
     check_projected_exchange_replay()
     check_projected_vjp()
+
+
+def check_cuda_transformer_inference():
+    import torch
+    import quantax_torch as qtx
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _sampler, _system
+    from quantax_torch.nn._cuda_support import periodic_cuda_issue
+
+    if periodic_cuda_issue(torch.device("cuda")) is not None:
+        return
+    import triton
+    from quantax_torch.nn._attention_cuda import _bias_softmax, _exact_attention, _norm_qkv
+
+    generator = torch.Generator(device="cuda").manual_seed(74)
+    logits = torch.randn((7, 4, 100, 100), device="cuda", generator=generator)
+    bias = torch.randn(logits.shape[1:], device=logits.device, generator=generator)
+    scale = 8**-0.5
+    rows = logits.numel() // logits.shape[-1]
+    result = torch.empty_like(logits)
+    for spread in (0.1, 10, 500):
+        inputs = logits * spread
+        _bias_softmax[(triton.cdiv(rows, 4),)](inputs, bias, result, rows, 100, 4, scale, 4,
+                                              num_warps=4, enable_fp_fusion=False, enable_reflect_ftz=False)
+        torch.testing.assert_close(result, (inputs * scale + bias).softmax(-1), rtol=0, atol=0)
+
+    for heads in (8, 16):
+        config = Config(architecture="transformer", channels=8 * heads, attention_heads=heads)
+        _, state = _system(config, False)
+        block = state.ansatz[0][2]
+        values = torch.randn((53, 100, 24 * heads), dtype=torch.float32, device="cuda", generator=generator)
+        with torch.no_grad():
+            for spread in (1e-18, 1.0, 50.0):
+                qkv = values * spread
+                torch.testing.assert_close(_exact_attention(block, qkv), block._torch_attention(qkv), rtol=0, atol=0)
+
+    for channels in (16, 32):
+        tokens = torch.randn(53, channels, device="cuda", dtype=torch.float32) + 1024
+        norm_weight = torch.linspace(0.8, 1.2, channels, device=tokens.device, dtype=tokens.dtype)
+        norm_bias = torch.linspace(-0.2, 0.2, channels, device=tokens.device, dtype=tokens.dtype)
+        projection = torch.eye(channels, device=tokens.device, dtype=tokens.dtype).repeat(3, 1)
+        projection_bias = tokens.new_zeros((3 * channels,))
+        out = tokens.new_empty((len(tokens), 3 * channels))
+        _norm_qkv[(triton.cdiv(len(tokens), 32),)](
+            tokens, norm_weight, norm_bias, projection, projection_bias, out, len(tokens), channels,
+            1e-5, 32, triton.next_power_of_2(3 * channels), num_warps=4, enable_fp_fusion=False,
+        )
+        expected = torch.nn.functional.layer_norm(tokens, (channels,), norm_weight, norm_bias).repeat(1, 3)
+        torch.testing.assert_close(out, expected, rtol=0, atol=0)
+    positions = np.random.default_rng(42).random((16, 100)).argsort(axis=1)
+    spins = torch.as_tensor(1 - 2 * (positions < 50), device="cuda", dtype=torch.int8)
+    for architecture in ("transformer", "conv-transformer"):
+        config = Config(architecture=architecture, nsamples=len(spins), max_parallel=128, jacobian_batch=4)
+        for symmetric in (False, True):
+            stage_config = config if symmetric else replace(config, max_parallel=64)
+            hamiltonian, state = _system(stage_config, symmetric)
+            inference = state.inference_fn
+            assert inference is not None
+            if architecture == "transformer" and not symmetric:
+                block = state.ansatz[0][2]
+                qkv = torch.randn((53, 100, 96), dtype=torch.float32, device="cuda", generator=generator)
+                with torch.no_grad():
+                    for spread in (1e-18, 1.0, 50.0):
+                        values = qkv * spread
+                        torch.testing.assert_close(_exact_attention(block, values), block._torch_attention(values),
+                                                   rtol=0, atol=0)
+            optimizer = qtx.optimizer.MinSR(state, hamiltonian, jacobian_batch=config.jacobian_batch)
+            jacobian = torch.cat([jac for _, jac in sorted(optimizer.jacobian_blocks(spins))], dim=1)
+            torch.testing.assert_close(jacobian, state.jacobian(spins, chunk_size=2), rtol=3e-5, atol=4e-6)
+            prior = None
+            for _ in range(2):
+                actual = state(spins)
+                samples = qtx.sampler.Samples(spins, actual, reweight=1.0)
+                oloc = hamiltonian.Oloc(state, samples)
+                assert hamiltonian._local_energy_graph_used
+                _, workspace = hamiltonian._local_energy_workspaces[torch.cuda.current_stream(spins.device)]
+                assert prior is None or workspace is prior
+                prior = workspace
+                if not symmetric:
+                    with patch.object(hamiltonian, "local_energy_graph", False):
+                        torch.testing.assert_close(oloc, hamiltonian.Oloc(state, samples), rtol=1e-12, atol=1e-11)
+                step = optimizer.get_step(samples)
+                assert bool(step.isfinite().all())
+
+                state.inference_fn = None
+                expected = state(spins)
+                reference = qtx.sampler.Samples(spins, expected, reweight=1.0)
+                if architecture == "transformer":
+                    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+                else:
+                    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=1e-7)
+                torch.testing.assert_close(oloc, hamiltonian.Oloc(state, reference), rtol=3e-5, atol=2e-5)
+                torch.testing.assert_close(step, optimizer.get_step(reference), rtol=3e-4, atol=1e-5)
+                state.inference_fn = inference
+                state.update(config.step_size * step)
+            sampler = _sampler(config, state, 1.0, 0, 2, None)
+            assert sampler._skip_unchanged
+            assert bool(sampler.sweep().wave_function.isfinite().all())
+    print("CUDA Transformer amplitudes, local energies and MinSR updates agree with eager PyTorch.")
+
+    positions = np.random.default_rng(42).random((1000, 100)).argsort(axis=1)
+    spins = torch.as_tensor(1 - 2 * (positions < 50), device="cuda", dtype=torch.int8)
+    for symmetric in (False, True):
+        _, state = _system(Config(architecture="conv-transformer"), symmetric)
+        eager, captured = _exchange_pair(state, spins, compact=True, reweight=2.0 if symmetric else 1.0)
+        bounded = captured._bounded_replay
+        workspace = captured._forward_replay if symmetric else bounded
+        replay = workspace.graph
+        assert replay is not None
+        _check_exchange_sweep(eager, captured, rtol=2e-6, atol=1e-7)
+        update = torch.full((state.nparams + 1,), 1e-4, device=state.device, dtype=state.dtype)
+        state.update(update, rescale=False)
+        _check_exchange_sweep(eager, captured, rtol=2e-6, atol=1e-7)
+        current = captured._forward_replay if symmetric else captured._bounded_replay
+        assert current.graph is replay
+        if symmetric:
+            assert bounded is None
+            continue
+
+        # Force a retry on almost every proposal, including an initial capture
+        # at the new capacity, and compare the sequence with an eager sweep.
+        bounded.capacity = 16
+        bounded.graph = None
+        _check_exchange_sweep(eager, captured, rtol=2e-6, atol=1e-7)
+        assert bounded.consecutive_overflows == 1
+        _check_exchange_sweep(eager, captured, rtol=2e-6, atol=1e-7)
+        assert bounded.disabled and bounded.graph is None
+        assert captured._forward_replay.graph is not None
+    if torch.cuda.get_device_capability() == (8, 9):
+        for depth in (14, 16):
+            config = Config(architecture="conv-transformer", depth=depth, channels=32, attention_blocks=2)
+            _, state = _system(config, False)
+            eager, captured = _exchange_pair(state, spins, compact=True)
+            assert captured._bounded_replay.graph is not None
+            _check_exchange_sweep(eager, captured, rtol=2e-6, atol=1e-7)
+    print("CUDA ConvTransformer sampling replay preserves configurations, amplitudes, scale and RNG after updates and retries.")
 
 
 def check_cuda_center_jacobian():
@@ -659,6 +825,29 @@ def check_derivative_cache():
         opt.jacobian_batch = 3
         with patch.object(opt, "_cache_budget", return_value=0):
             batched_reference = opt.get_step(samples)
+        with (patch.object(opt, "_cache_budget", return_value=0),
+              patch.object(minsr, "_DERIVATIVE_CACHE_BYTES", native_bytes // 2)):
+            actual = opt.get_step(samples)
+            assert opt._last_cache_plan == ("host", None)
+            torch.testing.assert_close(actual, batched_reference, rtol=1e-11, atol=1e-11)
+        split_blocks = []
+        split_gram = opt.get_Tmat(samples, _blocks=split_blocks, _native_cache=True, _host_cache=True)
+        assert all(block.device.type == "cpu" and block.dtype == torch.float32 for block in split_blocks)
+        torch.testing.assert_close(split_gram, opt.get_Tmat(samples), rtol=0, atol=0)
+        for dtype in (torch.float32, torch.float64):
+            weight = samples.reweight_factor.to(dtype)
+            raw = split_blocks[0]
+            expected = opt._normalized_block(raw.to(state.device), weight, with_mean=True)
+            torch.testing.assert_close(opt._normalized_block(raw, weight, with_mean=True), expected, rtol=0, atol=0)
+        with (patch.object(opt, "_cache_plan", return_value=("host", None)),
+              patch.object(minsr, "_HOST_JACOBIAN_BLOCK_BYTES", len(spins) * 8 * 1024)):
+            tiles = []
+            tiled_gram = opt.get_Tmat(samples, _blocks=tiles, _native_cache=True, _host_cache=True)
+            assert len(tiles) > len(split_blocks)
+            assert all(tile.shape[0] == len(spins) and tile.shape[1] <= 1024 for tile in tiles)
+            torch.testing.assert_close(tiled_gram, split_gram, rtol=1e-12, atol=1e-14)
+            # Column tiling changes the order of FP64 sums before the pseudoinverse.
+            torch.testing.assert_close(opt.get_step(samples), batched_reference, rtol=1e-9, atol=1e-10)
         with (patch.object(opt, "_cache_budget", return_value=blocks[-1].numel() * blocks[-1].element_size()),
               patch.object(opt, "_block_vjp", wraps=opt._block_vjp) as backward):
             actual = opt.get_step(samples)
@@ -681,7 +870,7 @@ def check_derivative_cache():
             assert attempts.call_count == 2
             assert opt.jacobian_batch == 3 and opt._last_cache_plan == (None, None)
             torch.testing.assert_close(actual, batched_reference, rtol=1e-11, atol=1e-11)
-    print("Normalized, native and partial caches agree with a two-pass weighted MinSR update.")
+    print("Normalized, native, partial and host caches agree with a two-pass weighted MinSR update.")
 
 
 def check_cuda_gram_syrk():

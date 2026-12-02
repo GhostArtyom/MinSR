@@ -13,6 +13,7 @@ import torch
 
 import quantax_torch as qtx
 from quantax_torch.nn._cuda_support import periodic_cuda_issue
+from quantax_torch.nn.transformer import _fused_attention_shape
 from quantax_torch.sampler.metropolis import _counted_exchange_forward
 from quantax_torch.utils import (
     DataTracer, close_run, create_run, log_devices, log_progress, save_training_plots, setup_plot_font,
@@ -33,8 +34,8 @@ _CUDA_SAMPLING_BATCH = 4096
 
 
 def _periodic_forward_issue(config, device, symmetric):
-    if config.architecture != "ressum":
-        return "requires ResSum"
+    if config.architecture == "transformer":
+        return "requires a convolution trunk"
     if not (config.projected_periodic_conv if symmetric else config.ordinary_periodic_conv):
         return "disabled"
     issue = periodic_cuda_issue(device)
@@ -42,6 +43,8 @@ def _periodic_forward_issue(config, device, symmetric):
         return issue
     if qtx.get_params_dtype() != torch.float32 or torch.is_autocast_enabled("cuda"):
         return "requires FP32 without autocast"
+    if config.architecture == "conv-transformer" and (config.channels > 64 or config.kernel_size > 5):
+        return "shape outside tuned range"
     # Leave ordinary shapes outside the tuned channel tiles to channels-last cuDNN.
     plain_shape = ((config.kernel_size == 2 and 8 <= config.channels <= 64)
                    or (config.kernel_size >= 3 and config.channels % 16 == 0))
@@ -51,6 +54,20 @@ def _periodic_forward_issue(config, device, symmetric):
 
 
 def _cuda_inference(config, device, symmetric):
+    if config.architecture != "ressum":
+        if (periodic_cuda_issue(device) is not None or qtx.get_params_dtype() != torch.float32
+                or torch.is_autocast_enabled("cuda")):
+            return None
+        from quantax_torch.nn._attention_cuda import (
+            conv_attention_forward, conv_transformer_forward, transformer_forward,
+        )
+
+        if config.architecture == "transformer":
+            return transformer_forward if config.L == 10 else None
+        if _periodic_forward_issue(config, device, symmetric) is None:
+            return conv_transformer_forward
+        attention_shape = _fused_attention_shape(config.L**2, config.channels // config.attention_heads)
+        return conv_attention_forward if attention_shape else None
     if _periodic_forward_issue(config, device, symmetric) is not None:
         return None
     from quantax_torch.nn._periodic_cuda import res_sum_forward
@@ -62,12 +79,13 @@ def _local_energy_graph_issue(config, inference):
     if not config.projected_local_energy_graph:
         return "disabled"
     if inference is None:
-        return "no periodic forward"
+        return "no capture-compatible forward"
     return None
 
 
 def _hamiltonian(config, device, symmetric, inference):
-    local_energy_graph = symmetric and _local_energy_graph_issue(config, inference) is None
+    local_energy_graph = ((symmetric or config.architecture != "ressum")
+                          and _local_energy_graph_issue(config, inference) is None)
     tune_local_energy = config.architecture == "ressum" and (
         (not symmetric and device.type == "cuda")
         or (local_energy_graph and config.projected_forward_batch is None)
@@ -116,6 +134,8 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
         raise ValueError(f"local_energy_forward_batch must be a multiple of the orbit size {symm.nsymm}.")
     if local_energy_default is not None and device.type == "cuda" and config.local_energy_forward_batch is None:
         limit = min(config.max_parallel, local_energy_default)
+        if config.architecture == "transformer" and _local_energy_graph_issue(config, inference) is None:
+            limit = min(limit, 512)
         batch = limit - limit % symm.nsymm
         if batch < symm.nsymm:
             raise ValueError("max_parallel must fit at least one symmetry orbit.")
@@ -213,7 +233,16 @@ def _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, c
     logger.info(f"Sampling: thermal_steps={thermal:d} | sweep_steps={sweep:d}")
     has_attention = config.architecture != "ressum"
     if state.device.type == "cuda" and has_attention:
-        logger.info(f"CUDA forward: PyTorch eager | cap={state.forward_batch} inputs")
+        if state.inference_fn is None or torch.are_deterministic_algorithms_enabled():
+            forward = "PyTorch eager"
+        elif config.architecture == "transformer":
+            forward = "IEEE FP32 with PyTorch softmax order"
+        else:
+            attention = _fused_attention_shape(config.L**2, config.channels // config.attention_heads)
+            forward = "fused IEEE FP32 attention" if attention else "PyTorch attention"
+            if _periodic_forward_issue(config, state.device, symmetric) is None:
+                forward += " + periodic IEEE FP32 convolution"
+        logger.info(f"CUDA forward: {forward} | cap={state.forward_batch} inputs")
     elif state.device.type == "cuda":
         forward = "periodic IEEE FP32"
         if state.inference_fn is None:
@@ -235,8 +264,12 @@ def _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, c
 
 
 def _sampler(config, state, reweight, thermal, sweep, thermal_progress):
-    compact = state.device.type == "cuda" and (state.nsymm > 1 or _counted_exchange_forward(state) is not None)
-    graph = config.architecture == "ressum" and (state.nsymm == 1 or config.projected_exchange_graph)
+    compact = state.device.type == "cuda" and (
+        config.architecture != "ressum" or state.nsymm > 1 or _counted_exchange_forward(state) is not None
+    )
+    graph = config.architecture in ("ressum", "conv-transformer") and (
+        state.nsymm == 1 or config.projected_exchange_graph
+    )
     return qtx.sampler.NeighborExchange(
         state, config.nsamples, reweight=reweight, n_neighbor=[1, 2], thermal_steps=thermal, sweep_steps=sweep,
         cuda_graph=graph,
@@ -254,9 +287,12 @@ def _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer=None)
         logger.info(f"CUDA sampling: compacted graph{detail}")
     elif sampler._cuda_graph is not None:
         logger.info("CUDA sampling: graph")
+    elif sampler._bounded_replay is not None and sampler._bounded_replay.graph is not None:
+        logger.info(f"CUDA sampling: compacted graph | {sampler._bounded_replay.capacity} changed chains/group")
+    elif sampler._forward_replay is not None and sampler._forward_replay.graph is not None:
+        logger.info(f"CUDA sampling: eager compaction + forward graph | {sampler._forward_replay.capacity} inputs")
     elif config.architecture != "ressum":
-        sampling = "eager compacted" if state.nsymm > 1 else "eager"
-        logger.info(f"CUDA sampling: {sampling}")
+        logger.info("CUDA sampling: eager compacted")
     elif state.nsymm > 1:
         if not config.projected_exchange_graph:
             reason = "graph disabled"
@@ -265,19 +301,20 @@ def _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer=None)
         else:
             reason = "no graph"
         logger.info(f"CUDA sampling: eager compacted ({reason})")
-    if state.nsymm > 1:
-        if getattr(hamiltonian, "_local_energy_graph_used", False):
-            graph = "cached graph" if hamiltonian._local_energy_workspaces else "graph"
-            batch = hamiltonian._local_energy_batch or state.forward_batch // state.nsymm
-            logger.info(f"CUDA local energy: {graph} | {batch * state.nsymm} orbit members/batch")
-        else:
-            reason = _local_energy_graph_issue(config, state.inference_fn)
-            detail = f" ({reason})" if reason is not None else ""
-            batch = getattr(hamiltonian, "_local_energy_batch", None)
-            if batch is not None:
-                batch *= state.nsymm
-            size = f" | {batch} orbit members/batch" if batch is not None else ""
-            logger.info(f"CUDA local energy: eager{detail}{size}")
+    if getattr(hamiltonian, "_local_energy_graph_used", False):
+        graph = "cached graph" if hamiltonian._local_energy_workspaces else "graph"
+        batch = hamiltonian._local_energy_batch or state.forward_batch // state.nsymm
+        if state.nsymm == 1 and hamiltonian._local_energy_batch is None:
+            batch = min(batch, 2048)
+        logger.info(f"CUDA local energy: {graph} | {batch * state.nsymm} orbit members/batch")
+    elif state.nsymm > 1:
+        reason = _local_energy_graph_issue(config, state.inference_fn)
+        detail = f" ({reason})" if reason is not None else ""
+        batch = getattr(hamiltonian, "_local_energy_batch", None)
+        if batch is not None:
+            batch *= state.nsymm
+        size = f" | {batch} orbit members/batch" if batch is not None else ""
+        logger.info(f"CUDA local energy: eager{detail}{size}")
     elif (batch := getattr(hamiltonian, "_local_energy_batch", None)) is not None:
         logger.info(f"CUDA local energy: eager | {batch} inputs/batch")
     if optimizer is not None:
@@ -435,8 +472,12 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
             "inference_batch": state.forward_batch,
             "local_energy_batch": (getattr(hamiltonian, "_local_energy_batch", None) or 0) * state.nsymm
                                   or state.forward_batch,
-            "projected_periodic_conv": state.inference_fn is not None,
-            "projected_exchange_graph": sampler._compact_key is not None,
+            "projected_periodic_conv": (state.inference_fn is not None
+                                        and _periodic_forward_issue(config, state.device, True) is None
+                                        and (config.architecture == "ressum"
+                                             or not torch.are_deterministic_algorithms_enabled())),
+            "projected_exchange_graph": (sampler._compact_key is not None or
+                                         (sampler._forward_replay is not None and sampler._forward_replay.graph is not None)),
             "projected_local_energy_graph": getattr(hamiltonian, "_local_energy_graph_used", False),
             "thermal_steps": thermal, "sweep_steps": sweep,
             "energy": mean_energy, "energy_per_site": mean_energy / config.L**2, "variance": mean_variance,
