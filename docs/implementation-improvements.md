@@ -22,8 +22,8 @@ PyTorch 优化沿用原版的 Heisenberg 算符、Metropolis 采样和 MinSR 更
 | [交换采样](../quantax_torch/sampler/metropolis.py) | 用 CUDA Graph 重放交换提议。支持的普通训练、对称训练和测量在热化及采样时都在 GPU 上筛出异向自旋的提议，跳过同向交换的波函数求值。默认捕获所有采样链，捕获时遇到显存分配失败则分组复用图，保留原随机数生成顺序。 |
 | [局域能量](../quantax_torch/operator/common_operators.py) | 在设备上分块筛选有效交换，分批求波函数并累加。对称性路径按设备计时选择前向批量，复用整批的 CUDA Graph 和缓冲区，余下交换走即时计算。 |
 | [卷积前向](../quantax_torch/nn/_periodic_cuda.py) | 普通训练采用 `channels_last` 存储布局。专用内核用 IEEE FP32 直接按周期坐标取值，省去显式填充，并在支持的层合并激活、残差加法或末端归约。64 通道的 3 × 3 卷积在各通道分块间复用周期坐标，覆盖局域能量和压缩采样。 |
-| [局域能量末端归约](../quantax_torch/nn/_periodic_cuda.py) | 10 × 10 方格上的 16 通道 ResSum 对称局域能量把 1600 个特征分成三个有效区间。平移权重均为 1 且缩放后特征和指数偏移的绝对值均不超过 300 时，用一个 FP64 指数和倒数计算每项的双曲正弦，再在归约后乘公共指数。超出范围时使用原始的双指数公式和归约。 |
-| [卷积反向](../quantax_torch/optimizer/_res_sum.py) | 对支持的 ResSum 块批量计算逐样本导数。训练示例直接采用支持的周期卷积反向，对称性专用反向直接归约同一样本的轨道成员。 |
+| [局域能量末端归约](../quantax_torch/nn/_periodic_cuda.py) | 10 × 10 方格上的 16 通道 ResNet 对称局域能量把 1600 个特征分成三个有效区间。平移权重均为 1 且缩放后特征和指数偏移的绝对值均不超过 300 时，用一个 FP64 指数和倒数计算每项的双曲正弦，再在归约后乘公共指数。超出范围时使用原始的双指数公式和归约。 |
+| [卷积反向](../quantax_torch/optimizer/_res_sum.py) | 对支持的 ResNet 块批量计算逐样本导数。训练示例直接采用支持的周期卷积反向，对称性专用反向直接归约同一样本的轨道成员。 |
 | [MinSR 导数中心化与缓存](../quantax_torch/optimizer/minsr.py) | CUDA 宽实值导数块用 [融合内核](../quantax_torch/optimizer/_cuda_center.py) 在 FP64 中心化、缩放并按需计算加权均值。按显存余量缓存处理后的导数或原生 FP32 导数，求解后只重算未缓存的块。 |
 | [MinSR Gram 矩阵](../quantax_torch/optimizer/_cuda_gram.py) | 对符合条件的实值 FP64 矩阵，在当前设备计时比较全矩阵乘法、三角分块和 cuBLAS `SYRK`。三角路径计算一侧再补齐。 |
 | [MinSR 特征值求解](../quantax_torch/optimizer/solver.py) | 对大型 FP64 矩阵用归约检查有限值，省去同尺寸布尔掩码。可用显存偏低时，按需释放空闲的 CUDA 分配器缓存。训练可指定 cuSOLVER 或 MAGMA 后端偏好。 |

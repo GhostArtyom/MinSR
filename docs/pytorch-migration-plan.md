@@ -20,7 +20,7 @@
   --steps 2000 --symm-steps 1000 --measure-steps 100
 ```
 
-流水线默认使用 10 × 10 周期方格，$J_1=1$、$J_2=0.5$，`msr=True`，`ResSum(30, 64, 3, use_sinh=True)`。每阶段 1000 个样本，`max_parallel=32768`，交换采样使用第一和第二近邻。
+流水线默认使用 10 × 10 周期方格，$J_1=1$、$J_2=0.5$，`msr=True`，网络为 30 层、64 通道、3 × 3 卷积核的 ResNet，设置 `use_sinh=True`。每阶段 1000 个样本，`max_parallel=32768`，交换采样使用第一和第二近邻。
 
 | 阶段 | 默认长度 | 对称约束 | `reweight` | 热化 / 交换 | 参数步长 |
 | --- | ---: | --- | ---: | ---: | --- |
@@ -28,13 +28,13 @@
 | 对称训练 | 2000 步 | `TotalSz(0) + SpinInverse() + C4v()` | 1.0 | 2000 / 200 | 0.001 |
 | 测量 | 100 轮 | `TotalSz(0) + SpinInverse() + C4v()` | 2.0 | 10000 / 1000 | — |
 
-普通训练默认随机初始化。ResSum 在目标设备上生成权重，CUDA 的初始化和采样各自使用以 `--seed` 设置的生成器。传入 `--initial-weights` 可从指定的 ResSum `.eqx` 或 `.pt` 权重起跑，执行全部阶段。已有普通训练最终权重时，用 `FROM_CHECKPOINT` 或 `--from-checkpoint` 直接开始对称训练。单独运行对称训练或测量时，用 `examples_torch.train_symm --param-file` 或 `examples_torch.measure --param-file`。测量也可用 `--network-idx` 选择内置 ResSum 预设。[对称训练入口](../examples_torch/train_symm.py) · [测量入口](../examples_torch/measure.py)
+普通训练默认随机初始化。ResNet 在目标设备上生成权重，CUDA 的初始化和采样各自使用以 `--seed` 设置的生成器。传入 `--initial-weights` 可从指定的 ResNet `.eqx` 或 `.pt` 权重起跑，执行全部阶段。已有普通训练最终权重时，用 `FROM_CHECKPOINT` 或 `--from-checkpoint` 直接开始对称训练。单独运行对称训练或测量时，用 `examples_torch.train_symm --param-file` 或 `examples_torch.measure --param-file`。测量也可用 `--network-idx` 选择内置 ResNet 预设。[对称训练入口](../examples_torch/train_symm.py) · [测量入口](../examples_torch/measure.py)
 
 普通训练和对称训练默认启用尖峰保护。算术能量均值与重加权均值相差超过 3 个加权标准差时，用重加权均值构造 MinSR 求解右端。重加权因子低于 1 的样本，其求解残差幅度上限为 3 个加权标准差乘以样本数的平方根。训练统计使用原局域能量，两阶段沿用原版的 Jacobian 中心化、伪逆和固定步长。训练遇到非有限值或求解失败时停止。固定权重测量直接由局域能量计算能量和中心方差。直接构造 `MinSR` 时可传 `energy_spike_guard=True` 启用这两项处理。[普通训练故障快照](minsr-training-instability.md#普通训练的尖峰修复) · [对称训练故障快照](minsr-training-instability.md#11-月-30-日验证对称训练)
 
 训练入口及流水线可传 `--reweight 2.0`，让训练按 $|\psi|^2$ 采样。默认 `--reweight 1.0` 沿用公开训练示例。对称性短跑可用 `--reweight 2.0 --diagnostics --param-file` 从指定权重开始，采样链会重新热化。两个采样指数使用同一 MinSR 求解流程，固定权重测量使用 2.0。[训练入口](../examples_torch/train_symm.py) · [采样器](../quantax_torch/sampler/metropolis.py)
 
-### CUDA ResSum 批量默认值
+### CUDA ResNet 批量默认值
 
 | 阶段 | 采样前向（输入/批） | 局域能量前向（输入/批） | 雅可比样本/批 |
 | --- | ---: | ---: | ---: |
@@ -62,7 +62,7 @@
   --output-dir runs/benchmarks
 ```
 
-ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinSR 的批量，再复测组合。`--warmup` 和 `--steps` 设置初筛次数，完整复测仍使用 2 次预热和 10 次计时。配合 `--save-tuning` 时，脚本会重放一批样本验证记录。RTX 4090 两组网络的实测参数见[批量实测与选择](pytorch-cuda-benchmark.md#rtx-4090-实测)。
+ResNet 可加 `--separable`，用同一批样本分别筛选局域能量和 MinSR 的批量，再复测组合。`--warmup` 和 `--steps` 设置初筛次数，完整复测仍使用 2 次预热和 10 次计时。配合 `--save-tuning` 时，脚本会重放一批样本验证记录。RTX 4090 两组网络的实测参数见[批量实测与选择](pytorch-cuda-benchmark.md#rtx-4090-实测)。
 
 对比采样指数时，单独运行训练基准两次，分别传入 `--reweight 1.0` 和 `--reweight 2.0`。用同一个 `--param-file`、随机种子、样本数和批量设置。加上 `--symmetric` 可测投影后的训练。终端逐步输出采样、局域能量、MinSR 和完整更新的耗时，以及能量、中心方差、参数更新范数和重加权有效样本数。耗时中位数排除预热和热化，重加权有效样本数只反映权重集中程度。[训练基准](../scripts/benchmark_torch_training.py)
 
@@ -84,14 +84,14 @@ ResSum 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 | 配置 | 用途 |
 | --- | --- |
-| `projected_forward_batch` | 按展开后的对称轨道成员设置采样前向批量，受 `max_parallel` 限制。压缩采样按完整轨道向下取整。CUDA ResSum 默认用 4096。 |
+| `projected_forward_batch` | 按展开后的对称轨道成员设置采样前向批量，受 `max_parallel` 限制。压缩采样按完整轨道向下取整。CUDA ResNet 默认用 4096。 |
 | `local_energy_forward_batch` | 单独设置局域能量前向批量，按轨道成员计，须为轨道大小的整数倍且至多为 `max_parallel`。纯 Transformer 启用局域能量重放时，自动批量至多为 512。 |
-| `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练中 ResSum、卷积 Transformer 的专用周期卷积前向。注意力融合独立分派。 |
+| `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练中 ResNet、卷积 Transformer 的专用周期卷积前向。注意力融合独立分派。 |
 | `projected_local_energy_graph` | 控制对称训练、测量及两种 Transformer 普通训练中的局域能量 CUDA Graph 重放。 |
-| `projected_exchange_graph` | 控制 ResSum 和卷积 Transformer 在对称训练、测量中的采样 CUDA Graph 重放。 |
+| `projected_exchange_graph` | 控制 ResNet 和卷积 Transformer 在对称训练、测量中的采样 CUDA Graph 重放。 |
 | `eigh_backend` | 训练进程的 CUDA 线性代数后端偏好。省略或传入 `default` 时采用 PyTorch 默认分派，`cusolver` 和 `magma` 分别优先使用 cuSOLVER 和 MAGMA。日志显示当前偏好。大型 FP64 求解在可用显存偏低时可释放空闲缓存，显式选择 MAGMA 时跳过这一步。 |
 
-专用前向核在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量重放需要兼容的前向实现，整批复用 CUDA Graph，尾批直接求值。ResSum 的压缩采样会先尝试用一张图处理所有链，显存不足时再分组重放。卷积 Transformer 通常重放固定批量的采样前向，部分普通训练配置可以重放完整提议。实际路径可查训练日志和测量摘要。[CUDA 分派](../examples_torch/workflows.py) · [采样重放](../quantax_torch/sampler/metropolis.py)
+专用前向核在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量重放需要兼容的前向实现，整批复用 CUDA Graph，尾批直接求值。ResNet 的压缩采样会先尝试用一张图处理所有链，显存不足时再分组重放。卷积 Transformer 通常重放固定批量的采样前向，部分普通训练配置可以重放完整提议。实际路径可查训练日志和测量摘要。[CUDA 分派](../examples_torch/workflows.py) · [采样重放](../quantax_torch/sampler/metropolis.py)
 
 ## 数值验收
 

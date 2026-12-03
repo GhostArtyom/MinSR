@@ -14,7 +14,7 @@
 environments/py311-jax062/.venv/bin/python -m examples.train_tutorial
 ```
 
-`GEOMETRY` 和 `SIZE` 决定链、方格或三角格及边长；`J1`、`J2`、`H_FIELD` 决定耦合和横场。`NETWORK` 可选 `ResSum`、`RBM_Dense`、`RBM_Conv`；`DEPTH` 是 `ResSum` 的卷积层数，须为正偶数。`CHANNELS` 控制两种卷积网络的通道数；`KERNEL_SIZE` 仅控制 `ResSum` 的卷积核边长，`RBM_Conv` 的卷积核自动覆盖整个晶格；`RBM_ALPHA` 仅控制 `RBM_Dense`，隐藏单元数为该系数乘格点数。卷积网络使用周期边界；开放边界可选择 `RBM_Dense` 并设 `SYMMETRY_STEPS = 0`。
+`GEOMETRY` 和 `SIZE` 决定链、方格或三角格及边长。`J1`、`J2`、`H_FIELD` 决定耦合和横场。`NETWORK` 选择 ResNet、`RBM_Dense` 或 `RBM_Conv`。运行 ResNet 时沿用对应教程预设中的 `NETWORK` 值，`DEPTH` 为卷积层数，须为正偶数。`CHANNELS` 控制两种卷积网络的通道数。`KERNEL_SIZE` 控制 ResNet 的卷积核边长，`RBM_Conv` 的卷积核自动覆盖整个晶格。`RBM_Dense` 的隐藏单元数等于 `RBM_ALPHA` 乘以格点数。卷积网络使用周期边界。开放边界可选择 `RBM_Dense` 并设 `SYMMETRY_STEPS = 0`。[网络预设](../examples/train_tutorial.py#L17)
 
 `STEPS`、`SYMMETRY_STEPS` 分别是初始阶段和继续对称化阶段的更新次数，后者设为 0 可关闭；`STEP_SIZE`、`NSAMPLES`、`MAX_PARALLEL` 控制步长、样本数和前向批量。`OPTIMIZER` 可选 `TDVP` 或 `MinSR`。Ising 默认另做 `EXACT_STEPS` 次独立初始化的 `TDVP_exact` 比较，设为 0 可关闭。`SEED` 固定训练随机种子，`SAVE_EVERY` 控制中间权重保存间隔。
 
@@ -25,8 +25,8 @@ environments/py311-jax062/.venv/bin/python -m examples.train_tutorial
 | `MODEL` | `ising` 为横场 Ising 模型，`heisenberg` 为 Heisenberg 模型；J1-J2 和三角格教程都使用后者 |
 | `MSR` | 对 Heisenberg 模型使用 Marshall 符号变换，需要双子格；周期链和方格的边长须为偶数，三角格不启用 |
 | `TOTAL_SZ` | 固定 `sum(sigma_z)`，是物理总磁化的两倍；交换采样需要它，0 表示上下自旋数相同 |
-| `USE_SINH` | 让实数 `ResSum` 输出可以变号，用于 J1-J2 和激发态教程的符号学习 |
-| `DTYPE` | 网络外的计算类型，默认 `float64`；`complex128` 还使 `ResSum` 配对实通道来构成复输出，要求通道数为偶数 |
+| `USE_SINH` | 让实值 ResNet 的输出可以变号，用于 J1-J2 和激发态教程的符号学习 |
+| `DTYPE` | 网络外的计算类型，默认 `float64`。设为 `complex128` 时，ResNet 将实通道配对构成复输出，通道数须为偶数 |
 | `USE_NEEL120` | 三角格固定的 120° Néel 相位先验，要求复数计算和周期边长为 3 的倍数 |
 | `MOMENTUM` | 激发态 CNN 的平移动量；`"pi"` 随偶数边长自动选择 $(\pi,\pi)$，也可直接填写两个方向的扇区编号，例如 4×4 上的 `(2, 2)` 或 6×6 上的 `(3, 3)`；省略或填 `None` 使用零动量 |
 | `SPIN_INVERSION` | 自旋反演的本征值，默认 +1 为偶扇区，−1 为奇扇区；Heisenberg 教程在继续对称化阶段施加 |
@@ -75,7 +75,7 @@ $$
 
 [第 2 个教程](../tutorials/2-Heisenberg.ipynb) 在 4×4 方格上定义 `Heisenberg(msr=True)`，最近邻耦合默认为 1。`msr=True` 使用 Marshall 符号变换后的哈密顿量表示；此处网络采用默认的实数指数输出。
 
-网络是 `ResSum(4, 8, 4)`：4 个卷积层、8 个通道、4×4 卷积核。与 RBM 相比，卷积网络利用晶格上的平移结构。周期卷积和末端空间求和已编码零动量平移对称性，因此训练时没有再显式加入 `Trans2D()`。
+网络是有 4 个卷积层、8 个通道、4 × 4 卷积核的 ResNet。与 RBM 相比，卷积网络利用晶格上的平移结构。周期卷积和末端空间求和已编码零动量平移对称性，因此训练时没有再显式加入 `Trans2D()`。
 
 初始变分态只指定 `TotalSz()`，即零总磁化；采样器改成 `NeighborExchange(state, 1000)`。交换两个格点的自旋可以保持磁化不变，适合这个扇区。第一阶段使用 `TDVP` 训练 200 次，步长系数为 0.001，同时记录能量和能量方差。
 
@@ -95,10 +95,9 @@ $$
 
 ```python
 H = qtx.operator.Heisenberg(J=[1, 0.5], n_neighbor=[1, 2], msr=True)
-net = qtx.nn.ResSum(4, 8, 4, use_sinh=True)
 ```
 
-`J` 与 `n_neighbor` 按位置对应：第一近邻耦合为 1，第二近邻耦合为 0.5。加入第二近邻项后，网络需要表达额外的符号结构；这里启用 `use_sinh=True`，让输出可以取正值或负值。
+`J` 与 `n_neighbor` 按位置对应：第一近邻耦合为 1，第二近邻耦合为 0.5。加入第二近邻项后，网络需要表达额外的符号结构。这里在同规格的 ResNet 上启用 `use_sinh=True`，让输出可以取正值或负值。[网络构造单元](../tutorials/3-J1J2.ipynb#L43)
 
 从源码看，末端激活包含整体尺度 $e^{\theta_0}$，形式为 $e^{\theta_0}[\sinh(x)+1]$。符号学习依赖激活允许变号这一性质。默认的实数指数输出始终为正，无法单独表达这类符号变化。
 
@@ -114,7 +113,7 @@ net = qtx.nn.ResSum(4, 8, 4, use_sinh=True)
 qtx.set_default_dtype(jnp.complex128)
 ```
 
-网络参数仍使用默认的 `float32`。`ResSum(4, 8, 3)` 在末端将实通道配成复数，再使用复指数输出，因此可以同时表达振幅和相位。这里学习的是“实参数、复输出”的状态，并没有把全部卷积参数改成复数。
+网络参数仍使用默认的 `float32`。这个 ResNet 有 4 个卷积层、8 个通道和 3 × 3 卷积核，末端将实通道配成复数，再使用复指数输出，因此可以同时表达振幅和相位。
 
 教程还创建 `qtx.nn.Neel120()`，作为 120° Néel 结构的相位先验，将它与变分网络相乘后施加总磁化约束：
 
@@ -124,7 +123,7 @@ state = qtx.state.Variational(net, max_parallel=32768)
 state = TotalSz()(state * sign_net)
 ```
 
-`Neel120()` 的默认输出类型是相位。当前组合实现会把这个外部网络包装成与变分参数无关的函数，因此在这一写法中，先验保持固定，优化的是 `ResSum` 的参数。它为变分态提供相位结构，训练结果仍需通过能量和方差判断。
+`Neel120()` 的默认输出类型是相位。当前组合实现会把这个外部网络包装成与变分参数无关的函数，因此在这一写法中，先验保持固定，优化的是 ResNet 的参数。它为变分态提供相位结构，训练结果仍需通过能量和方差判断。
 
 第一阶段只固定总磁化，第二阶段加入 `SpinInverse()` 和三角格点群 `D6()`。两阶段各训练 200 次，步长系数均为 0.001；每 10 次刷新一次能量和方差图。与前几个小方格教程相比，这一节没有提供精确对角化基准单元。
 
@@ -132,11 +131,10 @@ state = TotalSz()(state * sign_net)
 
 ## 5. ExcitedState：对称扇区中的低能激发态
 
-[第 5 个教程](../tutorials/5-ExcitedState.ipynb) 回到 4×4 方格的 $J_1=1$、$J_2=0.5$ 模型，仍使用 `use_sinh=True`。它把非零平移动量直接传给 CNN 的末端求和：
+[第 5 个教程](../tutorials/5-ExcitedState.ipynb) 回到 4×4 方格的 $J_1=1$、$J_2=0.5$ 模型，仍使用 `use_sinh=True`。它在构造 4 层、8 通道、4 × 4 卷积核的 ResNet 时传入 `trans_symm`，使末端求和采用非零平移动量。[网络构造单元](../tutorials/5-ExcitedState.ipynb#L44)
 
 ```python
 trans_symm = Trans2D(sector=(2, 2))
-net = qtx.nn.ResSum(4, 8, 4, use_sinh=True, trans_symm=trans_symm)
 ```
 
 `sector` 是离散动量扇区编号。对于长度为 4 的两个周期方向，编号 `(2, 2)` 对应 $(\pi,\pi)$。网络末端使用相应平移特征标加权，而不是默认的均匀空间求和。

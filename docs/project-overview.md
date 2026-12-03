@@ -79,9 +79,9 @@ $$
 
 ### 波函数的网络表示
 
-教程 1 使用全连接受限玻尔兹曼机 `RBM_Dense`，其余教程使用残差卷积网络 `ResSum`。`ResSum(depth, channels, kernel_size)` 的前三个参数分别指定卷积层数、通道数和卷积核大小，`depth` 必须是偶数。卷积采用周期填充，末端通过空间求和或带平移特征标的求和生成波函数振幅。
+教程 1 使用全连接受限玻尔兹曼机 `RBM_Dense`，其余教程使用 ResNet。网络的 `depth`、`channels` 和 `kernel_size` 分别指定卷积层数、通道数和卷积核大小，`depth` 必须是偶数。卷积采用周期填充，末端通过空间求和或带平移特征标的求和生成波函数振幅。
 
-对 10×10 方格的实值 `ResSum`，末层逐项激活后取平均。`use_sinh=False` 使用 $\exp(x+\theta_0)$，在当前对称性配置下输出正振幅。`use_sinh=True` 改用 $\exp(\theta_0)(\sinh(x)+1)$，允许不同构型的振幅取正或取负。这里 $\theta_0$ 控制整体尺度，加 1 让 $x=0$ 时的激活保持为正。[网络实现](../quantax/nn/sum_nets.py) · [激活函数](../quantax/nn/activation.py)
+对 10×10 方格的实值 ResNet，末层逐项激活后取平均。`use_sinh=False` 使用 $\exp(x+\theta_0)$，在当前对称性配置下输出正振幅。`use_sinh=True` 改用 $\exp(\theta_0)(\sinh(x)+1)$，允许不同构型的振幅取正或取负。这里 $\theta_0$ 控制整体尺度，加 1 让 $x=0$ 时的激活保持为正。[网络实现](../quantax/nn/sum_nets.py) · [激活函数](../quantax/nn/activation.py)
 
 `msr=True` 在哈密顿量中实现 Marshall 基底变换，翻转第一近邻的横向交换项，保留第二近邻项的符号。对 $J_2/J_1=0.5$ 的受挫方格，Marshall 规则给出近似的符号结构。启用 `use_sinh=True` 后，网络可以在这个基底里学习哪些构型需要翻号。[Heisenberg 实现](../quantax/operator/common_operators.py) · [论文的网络结构与符号说明](Chen-2024-MinSR/paper.pdf#page=8)
 
@@ -91,7 +91,7 @@ $$
 
 `TotalSz()` 指定总磁化为零的子空间，`SpinInverse()` 指定自旋反演偶扇区，`SpinInverse(-1)` 指定奇扇区。`Trans1D`、`Trans2D` 指定平移动量扇区，`C4v` 和 `D6` 分别用于方格和三角格点群。`+` 用来组合这些约束。
 
-空间对称性和自旋反演通过对变换后的构型求值并加权平均来投影波函数。固定总磁化则还依赖基底和采样器：`TotalSz` 决定精确基底中的上自旋数，交换采样在该磁化扇区内移动。默认零动量的 `ResSum` 已通过周期卷积和末端求和编码平移对称性，因此教程 2、3 在变分态外部只增加自旋反演和点群投影。实现见 [symmetry.py](../quantax/symmetry/symmetry.py) 和 [nqs_layers.py](../quantax/nn/nqs_layers.py)。
+空间对称性和自旋反演通过对变换后的构型求值并加权平均来投影波函数。固定总磁化则还依赖基底和采样器：`TotalSz` 决定精确基底中的上自旋数，交换采样在该磁化扇区内移动。默认零动量的 ResNet 已通过周期卷积和末端求和编码平移对称性，因此教程 2、3 在变分态外部只增加自旋反演和点群投影。实现见 [symmetry.py](../quantax/symmetry/symmetry.py) 和 [nqs_layers.py](../quantax/nn/nqs_layers.py)。
 
 ### 构型采样
 
