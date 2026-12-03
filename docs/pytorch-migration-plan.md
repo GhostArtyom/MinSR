@@ -85,7 +85,7 @@ ResNet 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 | 配置 | 用途 |
 | --- | --- |
 | `projected_forward_batch` | 按展开后的对称轨道成员设置采样前向批量，受 `max_parallel` 限制。压缩采样按完整轨道向下取整。CUDA ResNet 默认用 4096。 |
-| `local_energy_forward_batch` | 单独设置局域能量前向批量，按轨道成员计，须为轨道大小的整数倍且至多为 `max_parallel`。纯 Transformer 启用局域能量重放时，自动批量至多为 512。 |
+| `local_energy_forward_batch` | 单独设置局域能量前向批量，按轨道成员计，须为轨道大小的整数倍且至多为 `max_parallel`。Transformer 启用局域能量重放时，自动批量至多为 512。 |
 | `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练中 ResNet、卷积 Transformer 的专用周期卷积前向。注意力融合独立分派。 |
 | `projected_local_energy_graph` | 控制对称训练、测量及两种 Transformer 普通训练中的局域能量 CUDA Graph 重放。 |
 | `projected_exchange_graph` | 控制 ResNet 和卷积 Transformer 在对称训练、测量中的采样 CUDA Graph 重放。 |

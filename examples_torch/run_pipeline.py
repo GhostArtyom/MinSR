@@ -49,6 +49,7 @@ class Config:
     architecture: str = "ressum"
     attention_heads: int = 4
     attention_blocks: int = 1
+    built_in_a1: bool = True
 
     def __post_init__(self):
         if self.architecture not in ARCHITECTURES:
@@ -77,6 +78,8 @@ class Config:
             raise ValueError("training_reweight must be 1.0 or 2.0.")
         if pure_transformer and self.channels < 2:
             raise ValueError("Transformer requires at least two channels.")
+        if not self.built_in_a1 and not pure_transformer:
+            raise ValueError("Disabling built_in_a1 is only available for Transformer.")
         if has_attention and (self.attention_heads < 1 or self.channels % self.attention_heads):
             raise ValueError("channels must be divisible by positive attention_heads.")
         if self.architecture == "conv-transformer":
@@ -104,6 +107,8 @@ class Config:
         options = {key: getattr(self, key) for key in ("depth", "channels", "kernel_size", "use_sinh")}
         if self.architecture == "transformer":
             del options["kernel_size"]
+            if not self.built_in_a1:
+                options["built_in_a1"] = False
         if self.architecture != "ressum":
             options.update(architecture=self.architecture, attention_heads=self.attention_heads)
         if self.architecture == "conv-transformer" and self.attention_blocks != 1:
@@ -149,6 +154,8 @@ def add_common_options(parser, defaults=Config()):
                         help="Number of attention heads (default: 4).")
     parser.add_argument("--attention-blocks", type=int, default=defaults.attention_blocks,
                         help="Global attention blocks inserted into ConvTransformer (default: 1).")
+    parser.add_argument("--built-in-a1", action=argparse.BooleanOptionalAction, default=defaults.built_in_a1,
+                        help="Share Transformer biases across C4v. Disable to project in symmetry training and measurement.")
     parser.add_argument("--max-parallel", type=int,
                         help="Maximum forward batch in orbit members (ResSum: 32768, "
                              "small CUDA attention models: 1024, other attention models: 128).")

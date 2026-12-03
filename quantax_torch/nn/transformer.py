@@ -15,7 +15,7 @@ def _fused_attention_shape(sites, head_width):
 
 
 class _PeriodicTransformerBlock(nn.Module):
-    def __init__(self, channels, heads, extent, *, square_symmetry=False, generator=None):
+    def __init__(self, channels, heads, extent, *, square_bias=False, share_square_bias=True, generator=None):
         super().__init__()
         self.heads = heads
         self.head_width = channels // heads
@@ -35,14 +35,15 @@ class _PeriodicTransformerBlock(nn.Module):
         rows, cols = sites // extent, sites % extent
         delta_row = (rows[:, None] - rows[None, :]) % extent
         delta_col = (cols[:, None] - cols[None, :]) % extent
-        if square_symmetry:
+        displacement = delta_row * extent + delta_col
+        if square_bias:
             # Reflections remove the signs of the periodic displacements;
             # interchanging axes then leaves one unordered pair per C4v orbit.
             delta_row = torch.minimum(delta_row, extent - delta_row)
             delta_col = torch.minimum(delta_col, extent - delta_col)
             major = torch.maximum(delta_row, delta_col)
             minor = torch.minimum(delta_row, delta_col)
-            displacement = major * (major + 1) // 2 + minor
+            shell_index = major * (major + 1) // 2 + minor
             distances = extent // 2 + 1
             bias = torch.empty(heads, distances * (distances + 1) // 2, dtype=dtype)
             generator = get_generator(bias.device) if generator is None else generator
@@ -52,8 +53,13 @@ class _PeriodicTransformerBlock(nn.Module):
             head = torch.arange(heads)
             shell = head % min(4, bias.shape[1])
             bias[head, shell] += math.log(extent**2)
+            if share_square_bias:
+                displacement = shell_index
+            else:
+                # Expand the initialized shells without changing the wave function or RNG draws.
+                shifts = torch.arange(extent**2)
+                bias = bias[:, shell_index[shifts, 0]]
         else:
-            displacement = delta_row * extent + delta_col
             bias = torch.zeros(heads, extent**2, dtype=dtype)
         self.register_buffer("displacement", displacement, persistent=False)
         self.relative_bias = nn.Parameter(bias)
@@ -122,14 +128,15 @@ def ConvTransformer(depth, channels, kernel_size, use_sinh=True, *, attention_he
     return net
 
 
-def Transformer(depth=4, channels=32, use_sinh=True, *, attention_heads=4, generator=None):
-    """A site-token wave function invariant under translations and C4v."""
+def Transformer(depth=4, channels=32, use_sinh=True, *, attention_heads=4, built_in_a1=True, generator=None):
+    """A translation-invariant site-token wave function with optional C4v invariance."""
     extent = _square_extent("Transformer", channels, attention_heads)
     if depth < 1 or channels < 2:
         raise ValueError("Transformer requires positive depth and at least two channels.")
     layers = [Lambda(lambda spins: spins.unsqueeze(-1)), Linear(1, channels, key=generator)]
     layers.extend(
-        _PeriodicTransformerBlock(channels, attention_heads, extent, square_symmetry=True, generator=generator)
+        _PeriodicTransformerBlock(channels, attention_heads, extent, square_bias=True,
+                                  share_square_bias=built_in_a1, generator=generator)
         for _ in range(depth)
     )
     layers.extend([
@@ -140,4 +147,6 @@ def Transformer(depth=4, channels=32, use_sinh=True, *, attention_heads=4, gener
     net = Sequential(layers)
     net.config = dict(depth=depth, channels=channels, use_sinh=use_sinh,
                       architecture="transformer", attention_heads=attention_heads)
+    if not built_in_a1:
+        net.config["built_in_a1"] = False
     return net

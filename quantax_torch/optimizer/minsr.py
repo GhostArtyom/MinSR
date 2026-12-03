@@ -14,7 +14,7 @@ from .solver import minsr_pinv_eig
 from .tdvp import TDVP, _stack_components
 from ..nn import Sequential
 from ..nn._cuda_support import periodic_cuda_issue
-from ..nn.transformer import _ConvTransformerBlock
+from ..nn.transformer import _ConvTransformerBlock, _PeriodicTransformerBlock
 from ..sampler import Samples
 
 
@@ -258,7 +258,9 @@ class MinSR(TDVP):
 
         chunk = None
         if (x.is_cuda and self.state.max_parallel is not None and type(block) is Sequential
-                and any(type(layer) is _ConvTransformerBlock for layer in block)):
+                and any(type(layer) is _ConvTransformerBlock
+                        or (self.state.nsymm > 2 and type(layer) is _PeriodicTransformerBlock)
+                        for layer in block)):
             chunk = max(1, self.state.max_parallel // x.shape[1])
         batched = vmap(backward_one, chunk_size=chunk)
         if delta_imag is None:

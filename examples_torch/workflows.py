@@ -113,6 +113,10 @@ def _ensure_square_lattice(length):
     qtx.sites.Square(length)
 
 
+def _uses_builtin_a1(config):
+    return config.architecture == "transformer" and config.built_in_a1
+
+
 def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
     device = torch.device(config.device)
     constructor = NETWORKS[config.architecture]
@@ -128,7 +132,7 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
     symm = qtx.symmetry.TotalSz()
     if symmetric:
         symm += qtx.symmetry.SpinInverse()
-        if config.architecture != "transformer":
+        if not _uses_builtin_a1(config):
             symm += qtx.symmetry.C4v()
     if config.local_energy_forward_batch is not None and config.local_energy_forward_batch % symm.nsymm:
         raise ValueError(f"local_energy_forward_batch must be a multiple of the orbit size {symm.nsymm}.")
@@ -220,7 +224,7 @@ def _checkpoint(path):
 
 def _sector(config, symmetric):
     sector = "TotalSz(0) + SpinInverse()" if symmetric else "TotalSz(0)"
-    if config.architecture == "transformer":
+    if _uses_builtin_a1(config):
         return f"{sector} + C4v(A1, built-in)"
     return f"{sector} + C4v()" if symmetric else sector
 
