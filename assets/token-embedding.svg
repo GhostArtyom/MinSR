@@ -69,11 +69,11 @@ z
    </g>
    <g id="patch_6">
     <path d="M 120.6 154.8
-L 203.914261 154.8
+L 231.994261 154.8
 " clip-path="url(#p2899e1e295)" style="fill: none; stroke: #587088; stroke-width: 1.15; stroke-linecap: round"/>
-    <path d="M 200.314261 153
-L 203.914261 154.8
-L 200.314261 156.6
+    <path d="M 228.394261 153
+L 231.994261 154.8
+L 228.394261 156.6
 z
 " clip-path="url(#p2899e1e295)" style="fill: #587088; stroke: #587088; stroke-width: 1.15; stroke-linecap: round"/>
    </g>

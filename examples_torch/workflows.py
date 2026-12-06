@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -63,7 +64,9 @@ def _cuda_inference(config, device, symmetric):
         )
 
         if config.architecture == "transformer":
-            return transformer_forward if config.L == 10 else None
+            if config.L == 10 or config.transformer_input != "site" or config.transformer_attention != "standard":
+                return transformer_forward
+            return None
         if _periodic_forward_issue(config, device, symmetric) is None:
             return conv_transformer_forward
         attention_shape = _fused_attention_shape(config.L**2, config.channels // config.attention_heads)
@@ -117,7 +120,7 @@ def _uses_builtin_a1(config):
     return config.architecture == "transformer" and config.built_in_a1
 
 
-def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
+def _system(config, symmetric, checkpoint=None, *, local_energy_default=None, resume_step=0):
     device = torch.device(config.device)
     constructor = NETWORKS[config.architecture]
     has_attention = config.architecture != "ressum"
@@ -175,6 +178,9 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None):
             qtx.state.load_res_sum_eqx(checkpoint, net)
         else:
             metadata = state.load(checkpoint)
+            if resume_step and (metadata.get("step") != resume_step or metadata.get("system") != config.system
+                                or metadata.get("symmetry") != _sector(config, symmetric)):
+                raise ValueError(f"Checkpoint {checkpoint} does not match the requested training stage and step.")
             network = metadata.get("network")
             if (network is not None or has_attention) and network != config.network:
                 raise ValueError(f"Checkpoint network {network} does not match {config.network}.")
@@ -240,7 +246,12 @@ def _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, c
         if state.inference_fn is None or torch.are_deterministic_algorithms_enabled():
             forward = "PyTorch eager"
         elif config.architecture == "transformer":
-            forward = "IEEE FP32 with PyTorch softmax order"
+            if config.transformer_attention == "factored":
+                forward = "PyTorch factored attention"
+            elif config.L == 10 and config.transformer_input != "patch":
+                forward = "IEEE FP32 with PyTorch softmax order"
+            else:
+                forward = "PyTorch standard attention"
         else:
             attention = _fused_attention_shape(config.L**2, config.channels // config.attention_heads)
             forward = "fused IEEE FP32 attention" if attention else "PyTorch attention"
@@ -325,35 +336,66 @@ def _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer=None)
         optimizer.log_backends(logger)
 
 
+def _restore_training_trace(log_file, resume_step, energies, variances):
+    pattern = re.compile(r" E=([^,]+), Var=([^,]+), (\d+)/\d+, [^,]+, ([^,]+)$")
+    elapsed = 0.0
+    with log_file.open(encoding="utf-8") as log:
+        rows = (pattern.search(line) for line in log)
+        for index, row in enumerate(filter(None, rows), 1):
+            energy, variance, step, seconds = row.groups()
+            if int(step) != index or index > resume_step:
+                raise ValueError(f"Training log {log_file} does not end at checkpoint step {resume_step}.")
+            energies.append(float(energy))
+            variances.append(float(variance))
+            elapsed = float(seconds)
+    if energies.data.size != resume_step:
+        raise ValueError(f"Training log {log_file} does not end at checkpoint step {resume_step}.")
+    return elapsed
+
+
 def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None, sweep_steps=None,
-          diagnostics_file=None):
+          diagnostics_file=None, resume_step=0):
     if steps < 1:
         raise ValueError("steps must be positive.")
     if symmetric and param_file is None:
         raise ValueError("Symmetry-projected training requires --param-file.")
+    if resume_step and (resume_step < 0 or not symmetric or Path(param_file).suffix != ".pt"):
+        raise ValueError("In-place continuation requires a PyTorch symmetry training checkpoint.")
     checkpoint = None if param_file is None else _checkpoint(param_file)
     thermal, sweep = config.sampling(thermal_steps, sweep_steps)
     suffix = "_symm" if symmetric else ""
     start = perf_counter()
+    log_name = f"training{suffix}.log"
     run, logger, handler = create_run(config.output_dir, config.system, f"minsr.torch.train{suffix}",
-                                      log_file=f"training{suffix}.log")
-    print(f"Stage log: {run / f'training{suffix}.log'}", flush=True)
+                                      log_file=log_name, resume_dir=checkpoint.parent if resume_step else None)
+    print(f"Stage log: {run / log_name}", flush=True)
     previous_backend = None
+    stage_started = not resume_step
     try:
-        hamiltonian, state = _system(config, symmetric, checkpoint, local_energy_default=_CUDA_LOCAL_ENERGY_BATCH)
+        energies, variances = DataTracer(), DataTracer()
+        elapsed_before_resume = (_restore_training_trace(run / log_name, resume_step, energies, variances)
+                                 if resume_step else 0.0)
+        total_steps = steps + resume_step
+        hamiltonian, state = _system(config, symmetric, checkpoint, local_energy_default=_CUDA_LOCAL_ENERGY_BATCH,
+                                     resume_step=resume_step)
         cuda = state.device.type == "cuda"
         if cuda:
             previous_backend = torch.backends.cuda.preferred_linalg_library()
             torch.backends.cuda.preferred_linalg_library(config.eigh_backend or "default")
         reweight = config.training_reweight
-        _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, checkpoint)
-        if cuda:
-            logger.info(f"CUDA eigensolver: {torch.backends.cuda.preferred_linalg_library().name}")
         jacobian_batch = config.jacobian_batch
         if jacobian_batch is None and cuda:
             jacobian_batch = _CUDA_JACOBIAN_BATCH
-        logger.info(f"Step size: {config.step_size:g} | Jacobian batch={jacobian_batch or 'full'}")
-        logger.info("MinSR guards the energy center and caps extreme low-weight residuals.")
+        if resume_step:
+            logger.info(f"Resuming from {checkpoint.name} at step {resume_step + 1}/{total_steps} "
+                        f"| thermal_steps={thermal:d} | sweep_steps={sweep:d}")
+            stage_started = True
+        else:
+            _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, checkpoint)
+            if cuda:
+                logger.info(f"CUDA eigensolver: {torch.backends.cuda.preferred_linalg_library().name}")
+            logger.info(f"Step size: {config.step_size:g} | Jacobian batch={jacobian_batch or 'full'}")
+            logger.info("MinSR guards the energy center and caps extreme low-weight residuals.")
         diagnostics = None
         if config.diagnostics:
             diagnostics = StepDiagnostics(config, state, hamiltonian, run, f"train{suffix}", logger, diagnostics_file)
@@ -364,13 +406,13 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
             energy_spike_guard=True,
         )
         setup_plot_font()
-        sampler = _sampler(config, state, reweight, thermal, sweep, thermalization_progress(logger, start))
-        energies, variances = DataTracer(), DataTracer()
+        thermal_progress = None if resume_step else thermalization_progress(logger, start)
+        sampler = _sampler(config, state, reweight, thermal, sweep, thermal_progress)
         title = f"J1-J2 Heisenberg, square {config.L}x{config.L}, J1={config.J1:g}, J2={config.J2:g}"
         baseline = -199.0859 if (config.L, config.J1, config.J2) == (10, 1.0, 0.5) else None
         if symmetric:
             title += " (symm)"
-        for n in range(1, steps + 1):
+        for n in range(resume_step + 1, total_steps + 1):
             step_start = perf_counter()
             if diagnostics is not None:
                 diagnostics.begin(n)
@@ -398,18 +440,19 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
             energies.append(energy)
             variances.append(variance)
             plot_every = 10 if n <= 100 else 100
-            if n % plot_every == 0 or n == steps:
+            if n % plot_every == 0 or n == total_steps:
                 save_training_plots(energies, variances, run, title, n, baseline=baseline, suffix=suffix)
-            if n % 100 == 0 or n == steps:
+            if n % 100 == 0 or n == total_steps:
                 state.save(run / f"params{suffix}_{n}.pt", metadata={
                     "network": config.network, "L": config.L, "system": config.system,
                     "symmetry": _sector(config, symmetric), "step": n, "seed": config.seed,
                     "reweight": reweight,
                 })
             end = perf_counter()
-            log_progress(logger, energy, variance, n, steps, end - step_start, end - start)
+            log_progress(logger, energy, variance, n, total_steps, end - step_start, elapsed_before_resume + end - start)
     except (Exception, KeyboardInterrupt):
-        logger.exception(f"Training stopped after {perf_counter() - start:.2f} s")
+        if stage_started:
+            logger.exception(f"Training stopped after {perf_counter() - start:.2f} s")
         raise
     finally:
         if previous_backend is not None:

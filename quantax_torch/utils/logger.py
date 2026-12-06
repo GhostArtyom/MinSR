@@ -8,24 +8,40 @@ from itertools import count
 from pathlib import Path
 from time import perf_counter
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
-def create_run(output_dir, system_name, logger_name, log_file="training.log"):
-    """Create a run directory and attach its exclusive log file."""
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    system_dir = Path(output_dir) / system_name
-    run_dir = system_dir / timestamp
-    for index in count(1):
-        try:
-            run_dir.mkdir(parents=True, exist_ok=False)
-            break
-        except FileExistsError:
-            if not run_dir.exists():
-                raise  # A parent path may be a file rather than a directory.
-            run_dir = system_dir / f"{timestamp}_{index:02d}"
+
+def create_run(output_dir, system_name, logger_name, log_file="training.log", *, resume_dir=None):
+    """Attach a log in a new run directory or append to an existing run."""
+    if resume_dir is None:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        system_dir = Path(output_dir) / system_name
+        run_dir = system_dir / timestamp
+        for index in count(1):
+            try:
+                run_dir.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:
+                if not run_dir.exists():
+                    raise  # A parent path may be a file rather than a directory.
+                run_dir = system_dir / f"{timestamp}_{index:02d}"
+    else:
+        run_dir = Path(resume_dir)
+        if not (run_dir / log_file).is_file():
+            raise FileNotFoundError(run_dir / log_file)
     logger = logging.getLogger(logger_name)
     logger.setLevel(logging.INFO)
     logger.propagate = False
-    handler = logging.FileHandler(run_dir / log_file, mode="x", encoding="utf-8")
+    handler = logging.FileHandler(run_dir / log_file, mode="x" if resume_dir is None else "a", encoding="utf-8")
+    if fcntl is not None:
+        try:
+            fcntl.flock(handler.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handler.close()
+            raise
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     logger.addHandler(handler)
     return run_dir, logger, handler

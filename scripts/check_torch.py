@@ -233,6 +233,68 @@ def check_transformer(architecture="conv-transformer"):
     print(f"CPU {architecture} symmetry, checkpoint, local energy, Jacobian and MinSR checks passed.")
     if pure:
         check_transformer_initial_update()
+        check_transformer_variants()
+
+
+def check_transformer_variants():
+    import torch
+    import quantax_torch as qtx
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+
+    for length, depth, channels, heads in ((4, 2, 8, 2), (6, 3, 12, 3), (8, 4, 64, 8), (10, 4, 32, 4),
+                                         (10, 8, 128, 16), (12, 8, 24, 3)):
+        config = Config(L=length, architecture="transformer", depth=depth, channels=channels, attention_heads=heads,
+                        nsamples=8, device="cpu")
+        generator = torch.Generator().manual_seed(42)
+        order = torch.rand((config.nsamples, length**2), generator=generator).argsort(dim=-1)
+        spins = 1 - 2 * (order < length**2 // 2).to(torch.int8)
+        grid = spins.reshape(-1, length, length)
+        _, baseline = _system(config, False)
+        for tokenization, attention in (("neighbors", "standard"), ("neighbors", "factored"),
+                                         ("patch", "standard"), ("patch", "factored")):
+            options = replace(config, transformer_input=tokenization, transformer_attention=attention)
+            hamiltonian, state = _system(options, False)
+            net = state.ansatz[0]
+            assert net.config == options.network
+            amplitudes = state(spins)
+            if tokenization == "neighbors" and attention == "standard":
+                assert state.nparams == baseline.nparams + 3 * channels
+                torch.testing.assert_close(amplitudes, baseline(spins), rtol=0, atol=0)
+                with torch.no_grad():
+                    net[1].weight[:, 1:].fill_(0.1)
+                amplitudes = state(spins)
+            if tokenization == "patch":
+                features = net[0](spins)
+                assert features.shape == (len(spins), 4, (length // 2)**2, 3)
+                with torch.no_grad():
+                    origin_amplitudes = [net[1:-1](origin).mean((-2, -1)) for origin in features.unbind(1)]
+                torch.testing.assert_close(amplitudes, torch.stack(origin_amplitudes).mean(0), rtol=3e-6, atol=5e-7)
+            for moved in (grid.roll(1, 1), grid.roll(1, 2), grid.rot90(1, (1, 2)), grid.flip(1)):
+                torch.testing.assert_close(state(moved.flatten(1)), amplitudes, rtol=3e-6, atol=5e-7)
+            if length != 4:
+                continue
+            if attention == "factored":
+                _, standard = _system(replace(options, transformer_attention="standard"), False)
+                with torch.no_grad():
+                    for block in standard.ansatz[0][2:2 + depth]:
+                        block.qkv.weight[:2 * channels].zero_()
+                        block.qkv.bias[:2 * channels].zero_()
+                torch.testing.assert_close(amplitudes, standard(spins), rtol=3e-6, atol=5e-7)
+            with TemporaryDirectory() as folder:
+                checkpoint = Path(folder) / "variant.pt"
+                state.save(checkpoint, metadata={"network": options.network, "L": length})
+                hamiltonian, projected = _system(options, True, checkpoint)
+            wf = projected(spins)
+            assert projected.nsymm == 2
+            torch.testing.assert_close(projected(-spins), wf, rtol=1e-6, atol=1e-7)
+            samples = qtx.sampler.Samples(spins, wf, reweight=1.0)
+            optimizer = qtx.optimizer.MinSR(projected, hamiltonian, jacobian_batch=2)
+            blocks = sorted(optimizer.jacobian_blocks(spins))
+            jacobian = torch.cat([jac for _, jac in blocks], dim=1)
+            torch.testing.assert_close(jacobian, projected.jacobian(spins, chunk_size=2), rtol=1e-5, atol=2e-6)
+            assert bool(optimizer.get_step(samples).isfinite().all())
+    print("CPU Transformer variants passed initialization, symmetry, checkpoint and MinSR checks.")
 
 
 def check_transformer_initial_update():
@@ -363,6 +425,7 @@ def check_cuda_transformer_inference():
     if periodic_cuda_issue(torch.device("cuda")) is not None:
         return
     import triton
+    from quantax_torch.nn import _attention_cuda
     from quantax_torch.nn._attention_cuda import _bias_softmax, _exact_attention, _norm_qkv
 
     generator = torch.Generator(device="cuda").manual_seed(74)
@@ -377,15 +440,41 @@ def check_cuda_transformer_inference():
                                               num_warps=4, enable_fp_fusion=False, enable_reflect_ftz=False)
         torch.testing.assert_close(result, (inputs * scale + bias).softmax(-1), rtol=0, atol=0)
 
-    for heads in (8, 16):
-        config = Config(architecture="transformer", channels=8 * heads, attention_heads=heads)
-        _, state = _system(config, False)
-        block = state.ansatz[0][2]
-        values = torch.randn((53, 100, 24 * heads), dtype=torch.float32, device="cuda", generator=generator)
-        with torch.no_grad():
-            for spread in (1e-18, 1.0, 50.0):
-                qkv = values * spread
-                torch.testing.assert_close(_exact_attention(block, qkv), block._torch_attention(qkv), rtol=0, atol=0)
+    narrow = Config(architecture="transformer", depth=8, channels=24, built_in_a1=False)
+    odd_heads = replace(narrow, depth=2, channels=35, attention_heads=7)
+    wide_heads = replace(narrow, depth=2, channels=48, attention_heads=2)
+    cases = (
+        (narrow, (1, 53, 128, 512, 1024, 1537), True),
+        (odd_heads, (1, 127, 1537), True),
+        (wide_heads, (53, 512), True),
+        (Config(architecture="transformer", channels=24, attention_heads=6), (53,), True),
+        (Config(architecture="transformer", channels=64, attention_heads=8), (53,), True),
+        (Config(architecture="transformer", channels=128, attention_heads=16), (53,), True),
+        (Config(architecture="transformer", channels=12, attention_heads=1), (1,), False),
+        (Config(architecture="transformer", channels=12, attention_heads=1), (2, 53), True),
+        (Config(architecture="transformer", channels=3, attention_heads=3), (53,), False),
+        (Config(architecture="transformer", channels=96, attention_heads=2), (255,), False),
+        (Config(architecture="transformer", channels=96, attention_heads=2), (256, 512), True),
+        (Config(architecture="transformer", channels=192, attention_heads=2), (512,), True),
+        (Config(architecture="transformer", channels=256, attention_heads=2), (128,), False),
+    )
+    with torch.no_grad():
+        for model, batches, expect_fusion in cases:
+            _, state = _system(model, False)
+            block = state.ansatz[0][2]
+            expect_fusion = expect_fusion and _attention_cuda._exact_attention_device(state.device)
+            for batch in batches:
+                values = torch.randn((batch, 100, 3 * model.channels), device="cuda", generator=generator)
+                for spread in (1e-18, 1.0, 50.0):
+                    qkv = values * spread
+                    expected = block._torch_attention(qkv)
+                    with patch.object(block, "_torch_attention", wraps=block._torch_attention) as fallback:
+                        actual = _exact_attention(block, qkv)
+                    if expect_fusion:
+                        fallback.assert_not_called()
+                    else:
+                        fallback.assert_called_once()
+                    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     for channels in (16, 32):
         tokens = torch.randn(53, channels, device="cuda", dtype=torch.float32) + 1024
@@ -402,14 +491,16 @@ def check_cuda_transformer_inference():
         torch.testing.assert_close(out, expected, rtol=0, atol=0)
     positions = np.random.default_rng(42).random((16, 100)).argsort(axis=1)
     spins = torch.as_tensor(1 - 2 * (positions < 50), device="cuda", dtype=torch.int8)
-    for architecture in ("transformer", "conv-transformer"):
-        config = Config(architecture=architecture, nsamples=len(spins), max_parallel=128, jacobian_batch=4)
+    for model in (Config(architecture="transformer"), narrow, odd_heads, wide_heads,
+                  Config(architecture="conv-transformer")):
+        architecture = model.architecture
+        config = replace(model, nsamples=len(spins), max_parallel=128, jacobian_batch=4)
         for symmetric in (False, True):
             stage_config = config if symmetric else replace(config, max_parallel=64)
             hamiltonian, state = _system(stage_config, symmetric)
             inference = state.inference_fn
             assert inference is not None
-            if architecture == "transformer" and not symmetric:
+            if architecture == "transformer" and config.channels == 32 and not symmetric:
                 block = state.ansatz[0][2]
                 qkv = torch.randn((53, 100, 96), dtype=torch.float32, device="cuda", generator=generator)
                 with torch.no_grad():

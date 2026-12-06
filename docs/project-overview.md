@@ -45,7 +45,7 @@ state.update(step * 1e-3)
 
 ## MinSR 的样本空间求解
 
-随机重构（Stochastic Reconfiguration，SR）根据波函数在参数空间中的几何结构选择更新方向。本仓库的 `TDVP` 默认执行虚时间优化，用来降低能量；`TDVP_exact` 用完整基底上的波函数计算对应更新，适合小系统检查。
+含时变分原理（TDVP）把量子态的演化方向投影到当前变分波函数能通过微调参数产生的方向上。`TDVP` 默认用虚时间演化降低能量，实时间演化用于模拟动力学。随机重构（Stochastic Reconfiguration，SR）用蒙特卡洛样本估计虚时间更新所需的矩阵和右端。`TDVP_exact` 用完整基底上的波函数计算对应更新，适合小系统检查。[TDVP 实现](../quantax/optimizer/tdvp.py#L15) · [从虚时间演化推导 SR](Chen-2024-MinSR/analysis.md#二从虚时间演化推导-sr真正需要匹配的是什么)
 
 用 $N_s$ 表示样本数，$N_p$ 表示可训练参数数。对于默认的非重加权、实参数和实输出情形，可把每个样本上的对数导数及局域能量中心化，写成矩阵和向量：
 
@@ -53,7 +53,7 @@ $$
 O_{sk}=\frac{1}{\psi_\theta(s)}\frac{\partial\psi_\theta(s)}{\partial\theta_k},\qquad \bar O_{sk}=\frac{O_{sk}-\langle O_k\rangle}{\sqrt{N_s}},\qquad \bar\epsilon_s=\frac{E_{\mathrm{loc}}(s)-E}{\sqrt{N_s}}.
 $$
 
-参数空间中的 SR 方程涉及 $S=\bar O^\dagger\bar O$，其大小为 $N_p\times N_p$。当参数远多于样本时，MinSR 转而构造样本空间矩阵：
+传统 SR 在参数空间求解，矩阵 $S=\bar O^\dagger\bar O$ 的大小为 $N_p\times N_p$。MinSR 把同一个最小二乘问题改写到样本空间，求最小范数的参数更新：
 
 $$
 T=\bar O\bar O^\dagger,\qquad \delta\theta=\bar O^\dagger T^+\bar\epsilon.
@@ -71,7 +71,7 @@ $$
 | `MinSR` | 对支持的顺序网络按参数块反向计算导数并累加 $T$，求解后计算导数共轭转置与向量的乘积。按样本分批时，先汇合各批的导数块，再用全部样本计算中心化与 Gram 矩阵 | [`examples/train.py`](../examples/train.py)、[`examples/train_symm.py`](../examples/train_symm.py) |
 | `TDVP_exact` | 在指定对称性基底上计算完整波函数及导数，不依赖蒙特卡洛样本 | 教程 1 |
 
-因此，教程中的 `TDVP` 在参数多于样本时也可能使用最小范数求解。`MinSR` 类进一步改变了导数的计算和保存方式。相关源码见 [tdvp.py](../quantax/optimizer/tdvp.py)、[minsr.py](../quantax/optimizer/minsr.py) 和 [solver.py](../quantax/optimizer/solver.py)。
+`MinSR` 类继承 `TDVP`。两个类的 `solver` 参数都用来指定解线性问题的数值算法。`TDVP` 默认用 `auto_pinv_eig`，在参数多于样本时也会采用样本空间的最小范数求解。`MinSR` 先按块累加样本空间矩阵，默认调用 `minsr_pinv_eig` 求解。[TDVP 与 MinSR 接口](../quantax/optimizer/minsr.py#L45) · [数值求解器](../quantax/optimizer/solver.py#L124)
 
 上述矩阵尺寸说明针对实数情形。实参数、复输出时，实现会拼接实部和虚部，样本空间维度变为 $2N_s$。`MinSR` 明确拒绝非全纯复参数态（`vs_type == 1`），对实参数、复输出的网络也要求复数中间量只出现在末尾的无参数层中。
 

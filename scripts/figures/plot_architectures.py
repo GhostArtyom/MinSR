@@ -119,19 +119,19 @@ def resnet_blocks():
             arrow(ax, (x, upper - 0.21), (x, lower + 0.21))
 
         merge(ax, x, 2.48)
-        arrow(ax, (x, 2.87), (x, 2.65))
+        arrow(ax, (x, 2.84), (x, 2.68))
         shortcut = x + 1.92
         arrow(ax, (x + 1.175, 6.40), (shortcut, 6.40), (shortcut, 2.48), (x + 0.17, 2.48))
         ax.text(shortcut + 0.12, 4.44, "捷径", va="center", fontsize=10, color=LINE)
 
         box(ax, x, 1.96, 2.75, 0.36, "块输出 · 16 通道 × 10 行 × 10 列", fontsize=10)
-        arrow(ax, (x, 2.31), (x, 2.14))
+        arrow(ax, (x, 2.28), (x, 2.17))
         arrow(ax, (x, 1.78), (x, 1.62))
         ax.text(x, 1.37, r"$\vdots$", ha="center", va="center", fontsize=15)
         ax.text(x + 0.23, 1.37, "其余残差块", va="center", fontsize=10, color=LINE)
         arrow(ax, (x, 1.16), (x, 0.97))
         box(ax, x, 0.79, 2.75, 0.36, "逐元素激活")
-        arrow(ax, (x, 0.61), (x, 0.43))
+        arrow(ax, (x, 0.58), (x, 0.46))
         box(ax, x, 0.25, 2.75, 0.36, output, GREEN)
     label(ax, 2.22, 6.80, "仓库用 GELU，论文用 ReLU", size=10, color=LINE)
     ax.plot([5, 5], [0.14, 7.22], color="#dce5ed", linewidth=0.9)
@@ -149,16 +149,16 @@ def convolution_tensors():
     label(ax, 1.46, 3.92, "输入特征图")
     label(ax, 1.46, 3.57, "16 通道 × 10 行 × 10 列", size=10)
 
-    grid(ax, 3.75, y, 0.86, 0.86, 3, 3, sheets=4, stride=0.08)
-    gap_arrow(ax, 2.32, 3.32, y)
-    label(ax, 2.82, y + 0.28, "取邻域", size=9)
-    label(ax, 3.75, 3.92, "一个格点的输入窗口")
-    label(ax, 3.75, 3.57, "16 输入通道 × 3 行 × 3 列", size=10)
+    window_x = 4.07
+    grid(ax, window_x, y, 0.86, 0.86, 3, 3, sheets=4, stride=0.08)
+    gap_arrow(ax, 2.32, window_x - 0.43, y)
+    label(ax, (2.32 + window_x - 0.43) / 2, y + 0.28, "取邻域", size=9)
+    label(ax, window_x, 3.92, "一个格点的输入窗口")
 
     grid(ax, 5.85, y, 0.86, 0.86, 3, 3, colors=WEIGHT, sheets=4, stride=0.08)
-    label(ax, (4.42 + 5.42) / 2, y, "×", size=15)
+    label(ax, (window_x + 0.43 + 3 * 0.08 + 5.42) / 2, y, "×", size=15)
     label(ax, 5.85, 3.92, "一个输出通道的卷积核")
-    label(ax, 5.85, 3.57, "16 输入通道 × 3 行 × 3 列", size=10)
+    label(ax, (window_x + 5.85) / 2, 3.57, "窗口与卷积核均为 16 输入通道 × 3 行 × 3 列", size=10)
 
     grid(ax, 8.52, y, 1.36, 1.36, 10, 10, sheets=3, shade_window=(4, 4, 1))
     gap_arrow(ax, 6.52, 7.84, y)
@@ -167,7 +167,7 @@ def convolution_tensors():
     label(ax, 8.52, 3.92, "输出特征图")
     label(ax, 8.52, 3.57, "16 通道 × 10 行 × 10 列", size=10)
 
-    for x, axis in ((1.46, "输入通道"), (3.75, "输入通道"), (5.85, "输入通道"), (8.52, "输出通道")):
+    for x, axis in ((1.46, "输入通道"), (window_x, "输入通道"), (5.85, "输入通道"), (8.52, "输出通道")):
         label(ax, x + 0.10, 6.12, f"叠放 · 16 个{axis}", size=10, color=DEPTH_AXIS)
 
     band(ax, 0.22, 0.23, 9.56, 2.54, "#fcf3e7")
@@ -214,7 +214,7 @@ def token_embedding():
         label(ax, 3.17, row_y, name, size=10, align="right")
         for index, entry in enumerate(entries):
             label(ax, 3.65 + 0.58 * index, row_y, entry, size=10, weight="bold" if index == 0 else "normal")
-    gap_arrow(ax, 1.555, 2.97, y)
+    gap_arrow(ax, 1.555, 3.36, y)
     gap_arrow(ax, 5.68, 6.96, y)
 
     label(ax, 8.20, 3.54, "嵌入后的 token", weight="bold")
@@ -236,8 +236,9 @@ def token_embedding():
 
 
 def attention_matrices():
-    figure, ax = canvas(10.4, 8.02)
-    band(ax, 0.22, 3.70, 9.96, 4.10, "#f4effa")
+    figure_width = 10.4
+    figure, ax = canvas(figure_width, 8.02)
+    band(ax, 0.22, 3.57, 9.96, 4.23, "#f4effa")
     band(ax, 0.22, 0.24, 9.96, 3.23, "#f4effa")
     label(ax, 0.47, 7.53, "同一个注意力子层 · 三个线性投影", align="left", size=13, weight="bold")
     label(ax, 0.47, 3.19, "其中一个头 · 给每个查询格点汇总特征", align="left", size=13, weight="bold")
@@ -245,20 +246,24 @@ def attention_matrices():
     grid(ax, 1.54, 5.40, 1.43, 0.91, 5, 6, shade_row=0)
     label(ax, 1.54, 6.16, "归一化后的 token")
     label(ax, 1.54, 4.47, "行 · 100 个格点\n列 · 32 个通道", size=10)
-    label(ax, 4.37, 7.03, "投影权重 · 32 × 32\n行 · 输出，列 · 输入", size=10)
+    fork_x, weight_size = 2.79, 0.60
+    head_x, head_width = 7.38, 0.43
+    head_left = head_x - head_width / 2
+    weight_x = (fork_x + head_left) / 2
+    label(ax, weight_x, 7.03, "投影权重 · 32 × 32\n行 · 输出，列 · 输入", size=10)
     label(ax, 8.20, 7.03, "投影结果 · 每头 100 × 8\n行 · 格点，列 · 特征分量", size=10)
-    ax.hlines(5.40, 2.36, 2.79, color=LINE, linewidth=1.1)
-    ax.vlines(2.79, 4.44, 6.36, color=LINE, linewidth=1.1)
+    ax.hlines(5.40, 1.54 + 1.43 / 2 + 0.12, fork_x, color=LINE, linewidth=1.1)
+    ax.vlines(fork_x, 4.44, 6.36, color=LINE, linewidth=1.1)
 
     for y, name, symbol in ((6.36, "查询", "Q"), (5.40, "键", "K"), (4.44, "值", "V")):
-        grid(ax, 4.32, y, 0.60, 0.60, 4, 4, colors=WEIGHT)
-        label(ax, 4.79, y, rf"$W_{symbol}$", align="left")
-        grid(ax, 7.38, y - 0.09, 0.43, 0.56, 5, 3, sheets=4, stride=0.06, shade_row=0 if symbol == "Q" else None)
+        grid(ax, weight_x, y, weight_size, weight_size, 4, 4, colors=WEIGHT)
+        label(ax, weight_x, y - 0.44, rf"$W_{symbol}$", size=10)
+        grid(ax, head_x, y - 0.09, head_width, 0.56, 5, 3, sheets=4, stride=0.06, shade_row=0 if symbol == "Q" else None)
         label(ax, 8.02, y + 0.11, f"{name} ${symbol}$", align="left")
         label(ax, 8.02, y - 0.11, "叠放 · 4 个头", align="left", size=9, color=DEPTH_AXIS)
-        gap_arrow(ax, 5.23, 7.165, y)
-        arrow(ax, (2.79, y), (3.90, y))
-    label(ax, 4.37, 3.98, "各格点共用投影，每个头都读取全部 32 通道", size=10)
+        gap_arrow(ax, weight_x + weight_size / 2, head_left, y)
+        arrow(ax, (fork_x, y), (weight_x - weight_size / 2 - 0.12, y))
+    label(ax, weight_x, 3.75, "各格点共用投影，每个头都读取全部 32 通道", size=10)
 
     matrices = (
         (0.54, 0.90, 5, 3, r"查询 $Q$", "行 · 100 查询格点\n列 · 8 个分量", 0),
@@ -267,7 +272,9 @@ def attention_matrices():
         (0.54, 0.90, 5, 3, r"值 $V$", "行 · 100 来源格点\n列 · 8 个分量", None),
         (0.54, 0.90, 5, 3, "单头输出", "行 · 100 查询格点\n列 · 8 个分量", 0),
     )
-    left, y, gap = 0.99, 1.91, 1.25
+    multiplication_gap, arrow_gap = 0.62, 1.44
+    row_width = sum(matrix[0] for matrix in matrices) + 2 * (multiplication_gap + arrow_gap)
+    left, y = (figure_width - row_width) / 2, 1.91
     for index, (width, height, rows, columns, title, axes_labels, highlighted) in enumerate(matrices):
         x = left + width / 2
         grid(ax, x, y, width, height, rows, columns, colors=PURPLE, shade_row=highlighted)
@@ -275,12 +282,13 @@ def attention_matrices():
         label(ax, x, 1.15, axes_labels, size=10)
         right = left + width
         if index in (0, 2):
-            label(ax, right + gap / 2, y, "×", size=13)
+            label(ax, right + multiplication_gap / 2, y, "×", size=13)
+            left = right + multiplication_gap
         elif index in (1, 3):
-            gap_arrow(ax, right, right + gap, y)
-        left = right + gap
-    label(ax, 4.31, 0.55, "打分，加位置偏置，再逐行 softmax", size=10)
-    label(ax, 8.25, 0.55, "按权重汇总来源格点的值向量", size=10)
+            gap_arrow(ax, right, right + arrow_gap, y)
+            caption = ("缩放点积，加位置偏置，再逐行 softmax" if index == 1 else "按权重汇总来源格点的值向量")
+            label(ax, right + arrow_gap / 2, 0.55, caption, size=10)
+            left = right + arrow_gap
     save(figure, "attention-matrices.svg", "注意力的查询、键、值和权重矩阵")
 
 
@@ -379,8 +387,8 @@ def model_comparison():
     )
     for x, title, layers in models:
         ax.text(x, 7.05, title, ha="center", va="center", fontsize=13, weight="bold")
-        nodes = [(0, "10 × 10 自旋构型", GRAY), *layers,
-                 (7, "缩放 → 逐元素激活", GRAY), (8, "对格点和通道取平均\n输出波函数振幅", GREEN)]
+        nodes = [(0, "一张 10 × 10 自旋构型\n100 个 +1 或 −1", GRAY), *layers,
+                 (7, "缩放 → 逐元素激活", GRAY), (8, "对格点和通道取平均\n输出这张构型的振幅", GREEN)]
         for row, label, colors in nodes:
             y = levels[row]
             if colors is None:

@@ -4,6 +4,7 @@ import argparse
 import importlib
 import math
 import multiprocessing
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FROM_CHECKPOINT = None  # Set to a training checkpoint to skip the first stage.
 ARCHITECTURES = ("ressum", "conv-transformer", "transformer")
+TRANSFORMER_INPUTS = ("site", "neighbors", "patch")
+TRANSFORMER_ATTENTION = ("standard", "factored")
 # Keep lattice and network settings shared. A stage can override nsamples or
 # max_parallel, or set thermal_steps and sweep_steps instead of the defaults.
 STAGES = {
@@ -50,6 +53,9 @@ class Config:
     attention_heads: int = 4
     attention_blocks: int = 1
     built_in_a1: bool = True
+    transformer_input: str = "site"
+    transformer_attention: str = "standard"
+    transformer_ffn_width: int | None = None
 
     def __post_init__(self):
         if self.architecture not in ARCHITECTURES:
@@ -80,8 +86,20 @@ class Config:
             raise ValueError("Transformer requires at least two channels.")
         if not self.built_in_a1 and not pure_transformer:
             raise ValueError("Disabling built_in_a1 is only available for Transformer.")
-        if has_attention and (self.attention_heads < 1 or self.channels % self.attention_heads):
-            raise ValueError("channels must be divisible by positive attention_heads.")
+        if self.transformer_input not in TRANSFORMER_INPUTS or self.transformer_attention not in TRANSFORMER_ATTENTION:
+            raise ValueError("Unknown Transformer input or attention type.")
+        if not pure_transformer and (self.transformer_input != "site" or self.transformer_attention != "standard"):
+            raise ValueError("Custom Transformer input and attention require --architecture transformer.")
+        if self.transformer_ffn_width is not None:
+            if not pure_transformer:
+                raise ValueError("--transformer-ffn-width requires --architecture transformer.")
+            if self.transformer_ffn_width < 1:
+                raise ValueError("--transformer-ffn-width must be positive.")
+        if has_attention:
+            if self.attention_heads < 1:
+                raise ValueError(f"--attention-heads must be positive, got {self.attention_heads}.")
+            if self.channels % self.attention_heads:
+                raise ValueError(f"--channels {self.channels} is not divisible by --attention-heads {self.attention_heads}.")
         if self.architecture == "conv-transformer":
             if not 1 <= self.attention_blocks <= max(1, self.depth // 2 - 1):
                 raise ValueError("attention_blocks must fit between the convolution residual blocks.")
@@ -109,6 +127,12 @@ class Config:
             del options["kernel_size"]
             if not self.built_in_a1:
                 options["built_in_a1"] = False
+            if self.transformer_input != "site":
+                options["transformer_input"] = self.transformer_input
+            if self.transformer_attention != "standard":
+                options["transformer_attention"] = self.transformer_attention
+            if self.transformer_ffn_width is not None:
+                options["transformer_ffn_width"] = self.transformer_ffn_width
         if self.architecture != "ressum":
             options.update(architecture=self.architecture, attention_heads=self.attention_heads)
         if self.architecture == "conv-transformer" and self.attention_blocks != 1:
@@ -156,6 +180,12 @@ def add_common_options(parser, defaults=Config()):
                         help="Global attention blocks inserted into ConvTransformer (default: 1).")
     parser.add_argument("--built-in-a1", action=argparse.BooleanOptionalAction, default=defaults.built_in_a1,
                         help="Share Transformer biases across C4v. Disable to project in symmetry training and measurement.")
+    parser.add_argument("--transformer-input", choices=TRANSFORMER_INPUTS, default=defaults.transformer_input,
+                        help="Use site spins, site and neighbor features, or 2 × 2 plaquette features.")
+    parser.add_argument("--transformer-attention", choices=TRANSFORMER_ATTENTION, default=defaults.transformer_attention,
+                        help="Use standard attention or learned displacement weights shared across configurations.")
+    parser.add_argument("--transformer-ffn-width", type=int, default=defaults.transformer_ffn_width,
+                        help="Transformer feed-forward hidden width (default: twice the feature width).")
     parser.add_argument("--max-parallel", type=int,
                         help="Maximum forward batch in orbit members (ResSum: 32768, "
                              "small CUDA attention models: 1024, other attention models: 128).")
@@ -213,7 +243,7 @@ def _worker(stage, connection, checkpoint, config, options):
             result = run / f"params_{steps}.pt"
         elif stage == "train_symm":
             run = module.main(checkpoint, config=config, **options)
-            result = run / f"params_symm_{steps}.pt"
+            result = run / f"params_symm_{steps + options.get('resume_step', 0)}.pt"
         else:
             run = module.main(checkpoint, config=config, **options)
             result = run / "summary.json"
@@ -247,9 +277,11 @@ def _run_stage(stage, checkpoint, config, options):
 
 
 def main(config=None, *, steps=None, symm_steps=None, measure_steps=None, from_checkpoint=FROM_CHECKPOINT,
-         initial_weights=None):
+         initial_weights=None, resume_in_place=False):
     if initial_weights is not None and from_checkpoint is not None:
-        raise ValueError("Choose either initial weights or a finished ordinary training checkpoint.")
+        raise ValueError("Choose either initial weights or a checkpoint for symmetry training.")
+    if resume_in_place and (from_checkpoint is None or symm_steps is None):
+        raise ValueError("--resume-in-place requires --from-checkpoint and the remaining --symm-steps.")
     config = PIPELINE_CONFIG if config is None else config
     stages = {
         stage: _stage_options(stage, config, length)
@@ -263,6 +295,11 @@ def main(config=None, *, steps=None, symm_steps=None, measure_steps=None, from_c
         if not checkpoint.is_file():
             raise FileNotFoundError(f"Training weights do not exist: {checkpoint}")
     symm_config, symm_options = stages["train_symm"]
+    if resume_in_place:
+        match = re.fullmatch(r"params_symm_([1-9]\d*)\.pt", checkpoint.name)
+        if match is None:
+            raise ValueError("--resume-in-place requires a params_symm_<step>.pt checkpoint.")
+        symm_options["resume_step"] = int(match[1])
     if config.diagnostics and from_checkpoint is None:
         symm_options["diagnostics_file"] = checkpoint.parent / "diagnostics.csv"
     checkpoint = _run_stage("train_symm", checkpoint, symm_config, symm_options)
@@ -284,17 +321,23 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int)
     parser.add_argument("--symm-steps", type=int)
     parser.add_argument("--measure-steps", type=int)
+    parser.add_argument("--resume-in-place", action="store_true",
+                        help="Append remaining symmetry steps to the checkpoint's original run.")
     weights = parser.add_mutually_exclusive_group()
     weights.add_argument("--from-checkpoint", type=Path, default=FROM_CHECKPOINT,
-                         help="Skip ordinary training and start with its final checkpoint.")
+                         help="Skip ordinary training and load these weights for symmetry training.")
     weights.add_argument("--initial-weights", type=Path,
                          help="Load these weights before the first ordinary training step.")
     args = vars(parser.parse_args())
     controls = {key: args.pop(key) for key in (
-        "steps", "symm_steps", "measure_steps", "from_checkpoint", "initial_weights",
+        "steps", "symm_steps", "measure_steps", "from_checkpoint", "initial_weights", "resume_in_place",
     )}
     if args["architecture"] == PIPELINE_CONFIG.architecture:
         for key in ("depth", "channels", "max_parallel", "jacobian_batch"):
             if args[key] is None:
                 args[key] = getattr(PIPELINE_CONFIG, key)
-    main(Config(**args), **controls)
+    try:
+        config = Config(**args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    main(config, **controls)

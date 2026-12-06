@@ -48,6 +48,8 @@ $$
 
 **读出与对称性。** 最后一层对 token 求和，再用带 $\log\cosh$ 的复数读出头得到 $\log\psi(\sigma)$，其实部控制模长，虚部控制相位。共享的相对位移权重与求和读出保证整块平移不变。对于 2 × 2 分块，单格点平移还涉及四种分块原点，作者用振幅求和补齐，再加入方格点群和自旋翻转对称化。论文的样本空间随机重构（SR）负责优化参数。10 × 10、$g=0.5$ 算例的 267,720 个实参数和 $E/N=-0.497634(1)$ 来自整套网络、优化和投影流程。[论文式 (12) 与表 1](https://arxiv.org/html/2310.05715v2)
 
+Rende 和 Viteritti 编写的 NetKet ViT 教程也优化 10 × 10、$g=0.5$ 的方格基态。教程在两层线性之间用 GELU，前馈隐藏宽度是嵌入维度的四倍。[NetKet 教程的编码器实现](https://netket.readthedocs.io/en/stable/tutorials/ViT-wave-function.html#transformer-encoder)
+
 ## Chen et al. CTWF
 
 Convolutional transformer wave functions · [Physical Review Research 8, L022040 (2026)](https://journals.aps.org/prresearch/abstract/10.1103/7xwp-25y9)
@@ -64,11 +66,15 @@ $$
 
 **与仓库实现的关系。** 原文在每个 CTWF 块中重复卷积、注意力和卷积式前馈。仓库的卷积 Transformer 在 ResNet 主干的残差块之间插入独立注意力块，前馈逐格点更新通道。论文的 6 × 6 消融分别考察了投影、前馈和位置编码的改法，最终选择线性 $Q$、$K$、$V$ 投影配卷积前馈。该表也报告了强卷积基线，能量方差和不保真度给出的排序可以不同。[论文 6 × 6 消融](https://arxiv.org/html/2503.10462v1) · [仓库实现](../quantax_torch/nn/transformer.py)
 
+CTWF 的正式配置用 GELU。作者在 6 × 6 的 $J_1$–$J_2$ 方格上试过换成 ReLU，仅定性报告精度没有提高。[论文的激活替换实验](https://arxiv.org/html/2503.10462v1#p13.1)
+
 ## Yamazaki et al. PITQS
 
 Physics-inspired transformer quantum states via latent imaginary-time evolution · [Physical Review Research 8, 033032 (2026)](https://journals.aps.org/prresearch/abstract/10.1103/bjxb-8tsk)
 
 **输入与主干。** PITQS 将自旋构型分块嵌入为 token，并把特征从输入到输出的变化视作隐空间中的虚时间演化。作者把更新拆为非局域和局域两部分，分别用预层归一化的因子化多头注意力和逐 token 前馈实现。每一步反复使用同一组权重，对应一个固定的隐空间生成元。Trotter 或 Suzuki 分解规定两类子层的执行顺序与更新系数。经过多步更新后，模型把 token 求和，再用复参数仿射变换和 $\log\cosh$ 读出对数振幅。[原文架构、式 (5) 与 Suzuki 分解](https://arxiv.org/html/2602.03031)
+
+PITQS 的自旋版本用 GELU，前馈隐藏宽度是嵌入维度的四倍。费米子版本用 SiLU，隐藏宽度是嵌入维度的两倍。[自旋前馈，式 (21)](https://arxiv.org/html/2602.03031#S2.E21) · [费米子前馈，式 (30)](https://arxiv.org/html/2602.03031#S3.E30)
 
 **方格结果。** 在 10 × 10 周期方格、$g=0.5$ 上，原文表 2 的 $\beta=2$ Suzuki 组用 44,890 个参数得到 $E/N=-0.49697(9)$，同表的标准 Transformer 用 155,620 个参数得到 $-0.49652(9)$。表 2 取各设置五个种子里的最佳结果，表 3 单独报告跨种子均值。这个对照检验了共享参数的效率，重复执行的注意力次数还要由传播步数和分解方案决定。[论文表 2、3](https://arxiv.org/html/2602.03031)
 

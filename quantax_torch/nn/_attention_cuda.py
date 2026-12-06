@@ -76,7 +76,12 @@ def _exact_attention(block, qkv):
     if (qkv.ndim != 3 or qkv.shape[1] != 100 or qkv.dtype != torch.float32 or not qkv.numel()
             or block.relative_bias.dtype != qkv.dtype or block.displacement.shape != (100, 100)):
         return None
-    if (block.heads in (4, 8, 16) and block.head_width == 8 and len(qkv) <= 1024
+    sample_heads = len(qkv) * block.heads
+    width = block.head_width
+    # The wider heads benefit from fusion when there are enough independent products.
+    tuned_shape = 2 <= width <= 32 or (32 < width <= 96 and sample_heads >= 512)
+    # A one-feature head and a single matrix pair did not match cuBLAS bitwise.
+    if (tuned_shape and sample_heads > 1
             and torch.backends.cuda.matmul.fp32_precision == "ieee" and _exact_attention_device(qkv.device)):
         mixed = _fused_attention(block, qkv, exact=True)
         if mixed is not None:
@@ -123,24 +128,29 @@ def _attention(QKV, BIAS, DISPLACEMENT, OUT, N: tl.constexpr, HEADS: tl.constexp
                QUERY_GROUPS: tl.constexpr = 0, EXACT: tl.constexpr = False):
     sample_head = tl.program_id(0) // QUERY_GROUPS if QUERY_GROUPS else tl.program_id(0)
     tile = tl.program_id(0) % QUERY_GROUPS if QUERY_GROUPS else tl.program_id(1)
-    sample, head = sample_head // HEADS, sample_head % HEADS
+    sample, head = (sample_head // HEADS).to(tl.int64), sample_head % HEADS
     row = tile * QUERY_TILE + tl.arange(0, QUERY_TILE)
     col = tl.arange(0, KEY_TILE)
-    channel = tl.arange(0, 16)
+    lanes = tl.arange(0, 16)
     channels: tl.constexpr = HEADS * WIDTH
     base = QKV + sample * N * 3 * channels + head * WIDTH
-    query = tl.load(base + row[:, None] * (3 * channels) + channel[None, :],
-                    (row[:, None] < N) & (channel[None, :] < WIDTH), 0)
-    key = tl.load(base + channels + col[None, :] * (3 * channels) + channel[:, None],
-                  (col[None, :] < N) & (channel[:, None] < WIDTH), 0)
-    value = tl.load(base + 2 * channels + col[:, None] * (3 * channels) + channel[None, :],
-                    (col[:, None] < N) & (channel[None, :] < WIDTH), 0)
-    scores = _attention_scores(tl.dot(query, key, input_precision="ieee"),
-                               BIAS, DISPLACEMENT, row, col, head, N, CLASSES, SCALE)
+    product = tl.full((QUERY_TILE, KEY_TILE), 0, tl.float32)
+    for offset in range(0, WIDTH, 16):
+        channel = lanes + offset
+        query = tl.load(base + row[:, None] * (3 * channels) + channel[None, :],
+                        (row[:, None] < N) & (channel[None, :] < WIDTH), 0)
+        key = tl.load(base + channels + col[None, :] * (3 * channels) + channel[:, None],
+                      (col[None, :] < N) & (channel[:, None] < WIDTH), 0)
+        product = tl.dot(query, key, product, input_precision="ieee")
+    scores = _attention_scores(product, BIAS, DISPLACEMENT, row, col, head, N, CLASSES, SCALE)
     weights = _exact_softmax(scores, QUERY_TILE) if EXACT else _softmax(scores)
-    mixed = tl.dot(weights, value, input_precision="ieee")
-    tl.store(OUT + (sample * N + row[:, None]) * channels + head * WIDTH + channel[None, :],
-             mixed, (row[:, None] < N) & (channel[None, :] < WIDTH))
+    for offset in range(0, WIDTH, 16):
+        channel = lanes + offset
+        value = tl.load(base + 2 * channels + col[:, None] * (3 * channels) + channel[None, :],
+                        (col[:, None] < N) & (channel[None, :] < WIDTH), 0)
+        mixed = tl.dot(weights, value, input_precision="ieee")
+        tl.store(OUT + (sample * N + row[:, None]) * channels + head * WIDTH + channel[None, :],
+                 mixed, (row[:, None] < N) & (channel[None, :] < WIDTH))
 
 
 @triton.jit
@@ -171,7 +181,8 @@ def _fused_attention(block, qkv, *, exact=False):
         return None
     batch, sites, _ = qkv.shape
     bias, displacement = block.relative_bias, block.displacement
-    if (not batch or not _fused_attention_shape(sites, block.head_width)
+    supported_shape = sites == 100 if exact else _fused_attention_shape(sites, block.head_width)
+    if (not batch or not supported_shape
             or displacement.shape != (sites, sites) or not displacement.is_contiguous()
             or bias.dtype != qkv.dtype or not bias.is_contiguous()):
         return None
@@ -179,7 +190,7 @@ def _fused_attention(block, qkv, *, exact=False):
     classes = bias.shape[1]
     mixed = qkv.new_empty((batch, sites, heads * width))
     keys = triton.next_power_of_2(sites)
-    if sites == 100 and width == 4:
+    if not exact and sites == 100 and width == 4:
         packed = qkv.reshape(batch, sites, 3, heads, width).permute(0, 3, 2, 1, 4).contiguous()
         groups = triton.cdiv(sites, 8)
         _attention_narrow[(batch * heads * groups,)](
@@ -187,8 +198,10 @@ def _fused_attention(block, qkv, *, exact=False):
             num_warps=2, enable_fp_fusion=False,
         )
     else:
-        groups = triton.cdiv(sites, 16)
-        grouped = sites == 100 and width == 8
+        grouped = exact or (sites == 100 and width == 8)
+        query_tile = 16
+        warps = 4 if not grouped or (exact and width <= 16) else 2
+        groups = triton.cdiv(sites, query_tile)
         if grouped and batch >= 128:
             # All samples use the same relative bias. Gather it once rather
             # than repeating the displacement lookup for every query tile.
@@ -196,8 +209,8 @@ def _fused_attention(block, qkv, *, exact=False):
             displacement = None
         grid = (batch * heads * groups,) if grouped else (batch * heads, groups)
         _attention[grid](
-            qkv, bias, displacement, mixed, sites, heads, width, classes, block.scale, 16, keys,
-            groups if grouped else 0, exact, num_warps=4 if exact or not grouped else 2,
+            qkv, bias, displacement, mixed, sites, heads, width, classes, block.scale, query_tile, keys,
+            groups if grouped else 0, exact, num_warps=warps,
             enable_fp_fusion=False, enable_reflect_ftz=not exact,
         )
     return mixed
