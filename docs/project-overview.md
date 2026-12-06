@@ -79,7 +79,7 @@ $$
 
 ### 波函数的网络表示
 
-教程 1 使用全连接受限玻尔兹曼机 `RBM_Dense`，其余教程使用 ResNet。网络的 `depth`、`channels` 和 `kernel_size` 分别指定卷积层数、通道数和卷积核大小，`depth` 必须是偶数。卷积采用周期填充，末端通过空间求和或带平移特征标的求和生成波函数振幅。
+教程 1 使用全连接受限玻尔兹曼机 `RBM_Dense`，其余教程使用 ResNet。网络的 `depth`、`channels` 和 `kernel_size` 分别指定卷积层数、通道数和卷积核大小，`depth` 必须是偶数。卷积采用周期填充，末端通过空间求和或带平移特征标的求和生成波函数振幅。[ResNet1、ResNet2 与周期卷积图解](transformer-nqs-architectures.md#论文中的两种-resnet) · [token 与自注意力图解](transformer-nqs-architectures.md#自注意力)
 
 对 10×10 方格的实值 ResNet，末层逐项激活后取平均。`use_sinh=False` 使用 $\exp(x+\theta_0)$，在当前对称性配置下输出正振幅。`use_sinh=True` 改用 $\exp(\theta_0)(\sinh(x)+1)$，允许不同构型的振幅取正或取负。这里 $\theta_0$ 控制整体尺度，加 1 让 $x=0$ 时的激活保持为正。[网络实现](../quantax/nn/sum_nets.py) · [激活函数](../quantax/nn/activation.py)
 
