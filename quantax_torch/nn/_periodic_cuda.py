@@ -9,6 +9,7 @@ import triton.language as tl
 from triton.language.extra import libdevice
 
 from ._cuda_support import cuda_capability
+from ._symmetric_res_sum import DirectionAverage, SymmetricSpinInput
 from .activation import Exp, Scale, SinhShift
 from .modules import Conv, Sequential
 from .nqs_layers import ConvSymmetrize, ReshapeConv
@@ -306,7 +307,8 @@ def _finish_res_sum(x, layers, active=(None, 0, 0), *, local_energy=False):
 
 def _fused_blocks(layers):
     blocks = layers[1:-3]
-    if (blocks and type(layers[0]) is ReshapeConv
+    if (blocks and type(layers[0]) in (ReshapeConv, SymmetricSpinInput)
+            and not (layers[0]._forward_hooks or layers[0]._forward_pre_hooks)
             and all(type(block) is ResBlock and block.nblock == i
                     and not (block._forward_hooks or block._forward_pre_hooks)
                     for i, block in enumerate(blocks))):
@@ -320,11 +322,12 @@ def _run_blocks(x, blocks, active):
         y = y.relu()
     for i, block in enumerate(blocks):
         hidden = _convolve(block.conv1, y, relu=True, active=active)
+        residual = block._residual(x)
         if i + 1 == len(blocks):
-            return _convolve(block.conv2, hidden, residual=x, active=active)
+            return _convolve(block.conv2, hidden, residual=residual, active=active)
         # Keep the unscaled residual and write the next block's scaled,
         # rectified input in the same kernel.
-        x, y = _convolve(block.conv2, hidden, residual=x, active=active,
+        x, y = _convolve(block.conv2, hidden, residual=residual, active=active,
                          next_denominator=blocks[i + 1]._input_scale)
 
 
@@ -334,6 +337,9 @@ def res_sum_forward(net, spins, *, local_energy=False):
             or net._forward_hooks or net._forward_pre_hooks):
         return net(spins)
     layers = net.layers
+    average = layers[-1] if layers and type(layers[-1]) is DirectionAverage else None
+    if average is not None:
+        layers = layers[:-1]
 
     def run(x, subset):
         for layer in subset:
@@ -342,10 +348,17 @@ def res_sum_forward(net, spins, *, local_energy=False):
 
     blocks = _fused_blocks(layers)
     with torch.cuda.device(spins.device):
-        features = (_run_blocks(layers[0](spins), blocks, (None, 0, 0)) if len(blocks) > 1
-                    else run(spins, layers[:-3]))
+        if blocks and (len(blocks) > 1 or average is not None):
+            inputs = layers[0](spins)
+            features = _run_blocks(inputs.flatten(0, 1) if average is not None else inputs, blocks, (None, 0, 0))
+        else:
+            if average is not None:
+                return net(spins)
+            features = run(spins, layers[:-3])
         result = _finish_res_sum(features, layers[-3:], local_energy=local_energy)
-        return run(features, layers[-3:]) if result is None else result
+        if result is None:
+            result = run(features, layers[-3:])
+        return result if average is None else average(result.reshape(len(spins), net.direction_count))
 
 
 def supports_counted_res_sum(net):
@@ -357,7 +370,8 @@ def supports_counted_res_sum(net):
     if not blocks:
         return False
     reshape = layers[0]
-    if len(reshape.shape) != 3 or reshape.shape[-1] != 1 or reshape.dtype != torch.float32:
+    if (type(reshape) is not ReshapeConv or len(reshape.shape) != 3
+            or reshape.shape[-1] != 1 or reshape.dtype != torch.float32):
         return False
     if any(layer._forward_hooks or layer._forward_pre_hooks for layer in (reshape, *layers[-3:])):
         return False

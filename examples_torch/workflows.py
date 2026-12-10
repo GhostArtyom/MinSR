@@ -87,8 +87,8 @@ def _local_energy_graph_issue(config, inference):
 
 
 def _hamiltonian(config, device, symmetric, inference):
-    local_energy_graph = ((symmetric or config.architecture != "ressum")
-                          and _local_energy_graph_issue(config, inference) is None)
+    replay = symmetric or config.architecture != "ressum" or _uses_builtin_a1(config)
+    local_energy_graph = replay and _local_energy_graph_issue(config, inference) is None
     tune_local_energy = config.architecture == "ressum" and (
         (not symmetric and device.type == "cuda")
         or (local_energy_graph and config.projected_forward_batch is None)
@@ -117,7 +117,8 @@ def _ensure_square_lattice(length):
 
 
 def _uses_builtin_a1(config):
-    return config.architecture == "transformer" and config.built_in_a1
+    return (config.architecture == "transformer" and config.built_in_a1
+            or config.ressum_symmetry in ("a1", "both"))
 
 
 def _system(config, symmetric, checkpoint=None, *, local_energy_default=None, resume_step=0):
@@ -134,20 +135,12 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None, re
     inference = _cuda_inference(config, device, symmetric)
     symm = qtx.symmetry.TotalSz()
     if symmetric:
-        symm += qtx.symmetry.SpinInverse()
+        if config.ressum_symmetry not in ("spin", "both"):
+            symm += qtx.symmetry.SpinInverse()
         if not _uses_builtin_a1(config):
             symm += qtx.symmetry.C4v()
     if config.local_energy_forward_batch is not None and config.local_energy_forward_batch % symm.nsymm:
         raise ValueError(f"local_energy_forward_batch must be a multiple of the orbit size {symm.nsymm}.")
-    if local_energy_default is not None and device.type == "cuda" and config.local_energy_forward_batch is None:
-        limit = min(config.max_parallel, local_energy_default)
-        if config.architecture == "transformer" and _local_energy_graph_issue(config, inference) is None:
-            limit = min(limit, 512)
-        batch = limit - limit % symm.nsymm
-        if batch < symm.nsymm:
-            raise ValueError("max_parallel must fit at least one symmetry orbit.")
-        config = replace(config, local_energy_forward_batch=batch)
-    hamiltonian = _hamiltonian(config, device, symmetric, inference)
     if has_attention:
         options = config.network
         options.pop("architecture")
@@ -159,20 +152,32 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None, re
         net = constructor(**config.network, device=device, generator=generator)
     else:
         net = constructor(**config.network)
+    directions = getattr(net, "direction_count", 1)
+    if local_energy_default is not None and device.type == "cuda" and config.local_energy_forward_batch is None:
+        limit = min(config.max_parallel, local_energy_default // directions)
+        if config.architecture == "transformer" and _local_energy_graph_issue(config, inference) is None:
+            limit = min(limit, 512)
+        batch = limit - limit % symm.nsymm
+        if batch < symm.nsymm:
+            raise ValueError("max_parallel must fit at least one symmetry orbit.")
+        config = replace(config, local_energy_forward_batch=batch)
+    hamiltonian = _hamiltonian(config, device, symmetric, inference)
     if device.type == "cuda" and not symmetric and config.architecture != "transformer":
         net.to(memory_format=torch.channels_last)
     if has_attention:
         inference_batch = config.projected_forward_batch if symmetric else None
     elif symmetric and device.type == "cuda":
-        inference_batch = config.projected_forward_batch or max(_CUDA_SAMPLING_BATCH, symm.nsymm)
+        inference_batch = config.projected_forward_batch or max(_CUDA_SAMPLING_BATCH // directions, symm.nsymm)
     else:
-        inference_batch = _CUDA_SAMPLING_BATCH if inference is not None else None
+        inference_batch = _CUDA_SAMPLING_BATCH // directions if inference is not None else None
     state = qtx.state.Variational(
         net, symm=symm, max_parallel=config.max_parallel, device=device, inference_batch=inference_batch,
         inference_fn=inference,
     )
     if checkpoint is not None:
         if checkpoint.suffix == ".eqx":
+            if config.ressum_symmetry != "external":
+                raise ValueError(f"ResSum mode {config.ressum_symmetry!r} requires a matching PyTorch .pt checkpoint.")
             if has_attention:
                 raise ValueError(f"{constructor.__name__} requires a PyTorch .pt checkpoint.")
             qtx.state.load_res_sum_eqx(checkpoint, net)
@@ -182,6 +187,8 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None, re
                                 or metadata.get("symmetry") != _sector(config, symmetric)):
                 raise ValueError(f"Checkpoint {checkpoint} does not match the requested training stage and step.")
             network = metadata.get("network")
+            if network is not None and network.get("ressum_symmetry", "external") != "external":
+                network = {"ressum_symmetry_version": 1} | network
             if (network is not None or has_attention) and network != config.network:
                 raise ValueError(f"Checkpoint network {network} does not match {config.network}.")
             if has_attention and metadata.get("L") != config.L:
@@ -229,7 +236,11 @@ def _checkpoint(path):
 
 
 def _sector(config, symmetric):
-    sector = "TotalSz(0) + SpinInverse()" if symmetric else "TotalSz(0)"
+    sector = "TotalSz(0)"
+    if config.ressum_symmetry in ("spin", "both"):
+        sector += " + SpinInverse(even, built-in)"
+    elif symmetric:
+        sector += " + SpinInverse()"
     if _uses_builtin_a1(config):
         return f"{sector} + C4v(A1, built-in)"
     return f"{sector} + C4v()" if symmetric else sector
@@ -263,11 +274,20 @@ def _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, c
         if state.inference_fn is None:
             reason = _periodic_forward_issue(config, state.device, symmetric)
             forward = f"cuDNN ({reason})"
+        elif config.ressum_symmetry_version == 1:
+            if config.ressum_symmetry == "spin":
+                forward = "cuDNN stem and refinement + periodic IEEE FP32 residual blocks"
+            elif config.ressum_symmetry in ("a1", "both"):
+                forward = "cuDNN square-symmetric convolutions"
+        elif config.ressum_symmetry in ("spin", "both"):
+            forward = "cuDNN bond-input convolution + periodic IEEE FP32 convolutions"
         batch = f" | cap={state.forward_batch} inputs" if state.inference_batch is not None else ""
         logger.info(f"CUDA forward: {forward}{batch}")
-    network = NETWORKS[config.architecture].__name__
+    network = "ResNet" if config.architecture == "ressum" else NETWORKS[config.architecture].__name__
     logger.info(f"Network: {network} {config.network}")
-    logger.info(f"Symmetry: {_sector(config, symmetric)} | evaluated orbit size={state.nsymm}")
+    directions = getattr(state.ansatz[0], "direction_count", 1)
+    detail = f" | internal lattice directions={directions}" if directions > 1 else ""
+    logger.info(f"Symmetry: {_sector(config, symmetric)} | evaluated orbit size={state.nsymm}{detail}")
     logger.info(f"PyTorch {torch.__version__} | seed={config.seed:d}")
     if checkpoint is not None:
         logger.info(f"Input weights: {checkpoint}")
@@ -280,10 +300,11 @@ def _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, c
 
 def _sampler(config, state, reweight, thermal, sweep, thermal_progress):
     compact = state.device.type == "cuda" and (
-        config.architecture != "ressum" or state.nsymm > 1 or _counted_exchange_forward(state) is not None
+        config.architecture != "ressum" or config.ressum_symmetry != "external"
+        or state.nsymm > 1 or _counted_exchange_forward(state) is not None
     )
     graph = config.architecture in ("ressum", "conv-transformer") and (
-        state.nsymm == 1 or config.projected_exchange_graph
+        config.projected_exchange_graph or (state.nsymm == 1 and not _uses_builtin_a1(config))
     )
     return qtx.sampler.NeighborExchange(
         state, config.nsamples, reweight=reweight, n_neighbor=[1, 2], thermal_steps=thermal, sweep_steps=sweep,
@@ -316,6 +337,8 @@ def _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer=None)
         else:
             reason = "no graph"
         logger.info(f"CUDA sampling: eager compacted ({reason})")
+    elif config.ressum_symmetry != "external":
+        logger.info("CUDA sampling: eager compacted")
     if getattr(hamiltonian, "_local_energy_graph_used", False):
         graph = "cached graph" if hamiltonian._local_energy_workspaces else "graph"
         batch = hamiltonian._local_energy_batch or state.forward_batch // state.nsymm
@@ -379,6 +402,9 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
         hamiltonian, state = _system(config, symmetric, checkpoint, local_energy_default=_CUDA_LOCAL_ENERGY_BATCH,
                                      resume_step=resume_step)
         cuda = state.device.type == "cuda"
+        ozaki_cublas = config.ozaki_cublas
+        if ozaki_cublas == "auto" and config.architecture != "ressum":
+            ozaki_cublas = None
         if cuda:
             previous_backend = torch.backends.cuda.preferred_linalg_library()
             torch.backends.cuda.preferred_linalg_library(config.eigh_backend or "default")
@@ -395,7 +421,6 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
             if cuda:
                 logger.info(f"CUDA eigensolver: {torch.backends.cuda.preferred_linalg_library().name}")
             logger.info(f"Step size: {config.step_size:g} | Jacobian batch={jacobian_batch or 'full'}")
-            logger.info("MinSR guards the energy center and caps extreme low-weight residuals.")
         diagnostics = None
         if config.diagnostics:
             diagnostics = StepDiagnostics(config, state, hamiltonian, run, f"train{suffix}", logger, diagnostics_file)
@@ -403,7 +428,7 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
             state, hamiltonian, jacobian_batch=jacobian_batch, logger=logger, tune_cuda_backends=False,
             solver=None if diagnostics is None else diagnostics.solve,
             local_energy_observer=None if diagnostics is None else diagnostics.record_energy,
-            energy_spike_guard=True,
+            energy_spike_guard=True, ozaki_cublas=ozaki_cublas,
         )
         setup_plot_font()
         thermal_progress = None if resume_step else thermalization_progress(logger, start)
@@ -421,6 +446,8 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
                 if diagnostics is not None:
                     diagnostics.record_samples(samples)
                 energy_rhs = _retry_local_energy(state, hamiltonian, optimizer.get_Ebar, samples, logger)
+                if cuda and n == resume_step + 1:
+                    optimizer.plan_jacobian_cache(samples)
                 update = optimizer._step_with_retry(samples, energy_rhs)
                 scaled_step = update * config.step_size
                 if diagnostics is not None:
@@ -434,7 +461,7 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
                 raise
             if diagnostics is not None:
                 diagnostics.finish(update_applied=bool(diagnostics.scaled_step.isfinite().all()), optimizer=optimizer)
-            if n == 1:
+            if n == resume_step + 1:
                 _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer)
             energy, variance = optimizer.energy.item(), optimizer.VarE.item()
             energies.append(energy)
@@ -446,7 +473,7 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
                 state.save(run / f"params{suffix}_{n}.pt", metadata={
                     "network": config.network, "L": config.L, "system": config.system,
                     "symmetry": _sector(config, symmetric), "step": n, "seed": config.seed,
-                    "reweight": reweight,
+                    "reweight": reweight, **({"gram": "Ozaki FP64 DSYRK"} if optimizer.ozaki_cublas else {}),
                 })
             end = perf_counter()
             log_progress(logger, energy, variance, n, total_steps, end - step_start, elapsed_before_resume + end - start)
@@ -520,10 +547,13 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
             "local_energy_batch": (getattr(hamiltonian, "_local_energy_batch", None) or 0) * state.nsymm
                                   or state.forward_batch,
             "projected_periodic_conv": (state.inference_fn is not None
+                                        and (config.ressum_symmetry_version == 2
+                                             or config.ressum_symmetry not in ("a1", "both"))
                                         and _periodic_forward_issue(config, state.device, True) is None
                                         and (config.architecture == "ressum"
                                              or not torch.are_deterministic_algorithms_enabled())),
-            "projected_exchange_graph": (sampler._compact_key is not None or
+            "projected_exchange_graph": (sampler._cuda_graph is not None or
+                                         (sampler._bounded_replay is not None and sampler._bounded_replay.graph is not None) or
                                          (sampler._forward_replay is not None and sampler._forward_replay.graph is not None)),
             "projected_local_energy_graph": getattr(hamiltonian, "_local_energy_graph_used", False),
             "thermal_steps": thermal, "sweep_steps": sweep,

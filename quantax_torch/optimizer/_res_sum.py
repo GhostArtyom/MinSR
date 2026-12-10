@@ -55,7 +55,7 @@ def _input_grad(conv, delta):
     return F.conv2d(_pad(delta, conv, transpose=True), weight)
 
 
-def _reverse(block, x, delta, propagate, weight_grad, orbit):
+def _reverse(block, x, delta, propagate, weight_grad, orbit, selected=None):
     activations = []
     for layer in block:
         scale = math.sqrt(2 if layer.nblock == 0 else layer.nblock + 1)
@@ -64,17 +64,24 @@ def _reverse(block, x, delta, propagate, weight_grad, orbit):
         hidden = layer.conv1(y).relu()
         activations.append((y, hidden, scale))
         if len(activations) < len(block):
-            x = x + layer.conv2(hidden)
+            x = layer._residual(x) + layer.conv2(hidden)
 
     gradients = []
     for i in reversed(range(len(block))):
         layer = block[i]
         y, hidden, scale = activations[i]
         d_hidden = _input_grad(layer.conv2, delta) * (hidden > 0)
-        gradients.append(_params_grad(layer.conv1, y, d_hidden, weight_grad, orbit)
-                         + _params_grad(layer.conv2, hidden, delta, weight_grad, orbit))
+        grad = []
+        if selected is None or layer.conv1 in selected:
+            grad.extend(_params_grad(layer.conv1, y, d_hidden, weight_grad, orbit))
+        if selected is None or layer.conv2 in selected:
+            grad.extend(_params_grad(layer.conv2, hidden, delta, weight_grad, orbit))
+        gradients.append(grad)
         if propagate or i > 0:
-            d_residual = delta if y.shape[1] == delta.shape[1] else delta.sum(dim=1, keepdim=True)
+            if layer.bond_input:
+                d_residual = delta.sum(dim=1, keepdim=True) / y.shape[1]
+            else:
+                d_residual = delta if y.shape[1] == delta.shape[1] else delta.sum(dim=1, keepdim=True)
             d_input = _input_grad(layer.conv1, d_hidden) / scale
             if layer.nblock:
                 d_input = d_input * (y > 0)
@@ -82,12 +89,12 @@ def _reverse(block, x, delta, propagate, weight_grad, orbit):
     return torch.cat([g for layer_grads in reversed(gradients) for g in layer_grads], dim=1), delta
 
 
-def _reverse_batches(block, x, delta, propagate, batch, weight_grad):
+def _reverse_batches(block, x, delta, propagate, batch, weight_grad, selected):
     orbit = x.shape[1]
     grads, upstream = [], []
     for features, cotangent in zip(x.split(batch), delta.split(batch), strict=True):
         grad, d_input = _reverse(block, features.flatten(0, 1), cotangent.flatten(0, 1),
-                                 propagate, weight_grad, orbit)
+                                 propagate, weight_grad, orbit, selected)
         grads.append(grad)
         if propagate:
             upstream.append(d_input.unflatten(0, features.shape[:2]))
@@ -108,7 +115,8 @@ def _prefer_periodic(block, x, delta, propagate, weight_grad):
     return timings[1] < 0.95 * timings[0]
 
 
-def batched_res_sum_vjp(block, x, delta, propagate, max_parallel, backend_choices, *, tune_backend=True):
+def batched_res_sum_vjp(block, x, delta, propagate, max_parallel, backend_choices, *, tune_backend=True,
+                       selected=None):
     if (
         x.device.type != "cuda" or x.ndim != 5 or not 1 <= x.shape[1] <= 16 or x.dtype != torch.float32
         or type(block) is not Sequential or not len(block) or not _unhooked(block)
@@ -155,10 +163,10 @@ def batched_res_sum_vjp(block, x, delta, propagate, max_parallel, backend_choice
                                                   periodic_weight_grad)
                         backend_choices[key] = choice
                 if choice is not False:
-                    return _reverse_batches(block, x, delta, propagate, batch, periodic_weight_grad)
+                    return _reverse_batches(block, x, delta, propagate, batch, periodic_weight_grad, selected)
         except TritonError:
             backend_choices[key] = False
     # Only the periodic reverse pass reduces orbit members to one row per sample.
     if orbit == 1:
-        return _reverse_batches(block, x, delta, propagate, batch, None)
+        return _reverse_batches(block, x, delta, propagate, batch, None, selected)
     return None

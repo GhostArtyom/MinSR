@@ -8,10 +8,12 @@ from ..global_defs import get_params_dtype
 
 def _circular_pad(x, pads):
     pad = tuple(value for pair in reversed(pads) for value in pair)
-    if len(pads) == 2 and x.ndim == 4 and x.is_contiguous(memory_format=torch.channels_last):
-        # F.pad allocates a contiguous output. Pad the NHWC view so cuDNN
-        # can consume it without a layout conversion on every convolution.
-        return F.pad(x.permute(0, 2, 3, 1), (0, 0, *pad), mode="circular").permute(0, 3, 1, 2)
+    if len(pads) == 2 and x.ndim == 4:
+        nhwc = x.movedim(1, -1)
+        if nhwc.is_contiguous():
+            # Pad the NHWC view to keep the layout through cuDNN. Check the
+            # view directly because vmap cannot query channels-last contiguity.
+            return F.pad(nhwc, (0, 0, *pad), mode="circular").movedim(-1, 1)
     return F.pad(x, pad, mode="circular")
 
 

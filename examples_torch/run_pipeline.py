@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FROM_CHECKPOINT = None  # Set to a training checkpoint to skip the first stage.
 ARCHITECTURES = ("ressum", "conv-transformer", "transformer")
+RES_SUM_SYMMETRIES = ("external", "spin", "a1", "both")
 TRANSFORMER_INPUTS = ("site", "neighbors", "patch")
 TRANSFORMER_ATTENTION = ("standard", "factored")
 # Keep lattice and network settings shared. A stage can override nsamples or
@@ -48,8 +49,11 @@ class Config:
     device: str = "cuda"
     output_dir: Path = ROOT / "runs"
     eigh_backend: str | None = None
+    ozaki_cublas: Path | str | None = "auto"  # Use the project's cuBLAS library for supported CUDA ResNet training.
     diagnostics: bool = False
     architecture: str = "ressum"
+    ressum_symmetry: str = "external"
+    ressum_symmetry_version: int = 2
     attention_heads: int = 4
     attention_blocks: int = 1
     built_in_a1: bool = True
@@ -60,6 +64,12 @@ class Config:
     def __post_init__(self):
         if self.architecture not in ARCHITECTURES:
             raise ValueError(f"Unknown architecture {self.architecture!r}.")
+        if self.ressum_symmetry not in RES_SUM_SYMMETRIES:
+            raise ValueError(f"Unknown ResSum symmetry {self.ressum_symmetry!r}.")
+        if self.ressum_symmetry_version not in (1, 2):
+            raise ValueError("ResNet symmetry version must be 1 or 2.")
+        if self.ressum_symmetry != "external" and self.architecture != "ressum":
+            raise ValueError("--ressum-symmetry requires --architecture ressum.")
         pure_transformer = self.architecture == "transformer"
         has_attention = self.architecture != "ressum"
         if self.depth is None:
@@ -113,6 +123,8 @@ class Config:
             raise ValueError("local_energy_forward_batch must be positive and at most max_parallel.")
         if self.eigh_backend not in (None, "default", "cusolver", "magma"):
             raise ValueError("eigh_backend must be default, cusolver, or magma.")
+        if self.ozaki_cublas not in (None, "auto") and not cuda:
+            raise ValueError("--ozaki-cublas requires a CUDA device.")
         if not all(math.isfinite(x) for x in (self.J1, self.J2, self.step_size)) or self.step_size <= 0:
             raise ValueError("The couplings must be finite and step_size must be finite and positive.")
 
@@ -123,6 +135,9 @@ class Config:
     @property
     def network(self):
         options = {key: getattr(self, key) for key in ("depth", "channels", "kernel_size", "use_sinh")}
+        if self.ressum_symmetry != "external":
+            options["ressum_symmetry"] = self.ressum_symmetry
+            options["ressum_symmetry_version"] = self.ressum_symmetry_version
         if self.architecture == "transformer":
             del options["kernel_size"]
             if not self.built_in_a1:
@@ -170,6 +185,11 @@ def add_common_options(parser, defaults=Config()):
         flag = name.lower().replace("_", "-")
         parser.add_argument(f"--{flag}", dest=name, type=kind, default=value)
     parser.add_argument("--architecture", choices=ARCHITECTURES, default=defaults.architecture)
+    parser.add_argument("--ressum-symmetry", choices=RES_SUM_SYMMETRIES, default=defaults.ressum_symmetry,
+                        help="Select ResNet symmetry handling (default: external projection).")
+    parser.add_argument("--ressum-symmetry-version", type=int, choices=(1, 2),
+                        default=defaults.ressum_symmetry_version,
+                        help="Use 1 for older built-in ResNet checkpoints (default: 2).")
     parser.add_argument("--depth", type=int,
                         help=f"Number of convolution layers or Transformer blocks ({defaults.architecture}: {defaults.depth}).")
     parser.add_argument("--channels", type=int,
@@ -219,6 +239,15 @@ def add_sampling_options(parser):
 def add_training_options(parser, defaults=Config()):
     parser.add_argument("--reweight", dest="training_reweight", type=float, choices=(1.0, 2.0),
                         default=defaults.training_reweight, help="Sampling exponent during training.")
+    add_gram_options(parser, defaults)
+
+
+def add_gram_options(parser, defaults):
+    gram = parser.add_mutually_exclusive_group()
+    gram.add_argument("--ozaki-cublas", default=defaults.ozaki_cublas,
+                      help="Explicit cuBLAS 13.10+ library path for blockwise FP64 Ozaki DSYRK.")
+    gram.add_argument("--no-ozaki", dest="ozaki_cublas", action="store_const", const=None,
+                      help="Use native Gram multiplication.")
 
 
 def _stage_options(stage, config, steps):

@@ -99,6 +99,8 @@ Ising 模型含单自旋翻转项，教程使用 `LocalFlip`。Heisenberg 类模
 
 默认 `reweight=2.0` 按 $|\psi|^2$ 采样。大规模训练示例改用 `reweight=1.0`，按 $|\psi|$ 采样，并通过 `Samples.reweight_factor` 把统计量重加权回目标分布。训练脚本的注释标明，该设置仅用于不超过 100 个格点的系统。实现见 [metropolis.py](../quantax/sampler/metropolis.py) 和 [status.py](../quantax/sampler/status.py)。
 
+训练和固定权重测量的默认取样间隔分别为 $2N_{\mathrm{site}}$ 和 $10N_{\mathrm{site}}$ 次交换提议，10 × 10 方格对应 200 和 1,000 次。每次取样保留各链末态。论文补充材料 B 以 $\mathcal O(N_{\mathrm{site}})$ 估计去相关的开销，系数 2 来自作者采样器的默认值。[训练和测量默认值](../examples_torch/run_pipeline.py) · [论文补充材料 B](Chen-2024-MinSR/paper.pdf#page=18) · [作者的采样器](https://github.com/ChenAo-Phys/MinSR/blob/6b6493f19ec9aa31fdaa73b48b32e5990e170b16/quantax/sampler/metropolis.py#L29-L36) · [交换提议数与相关性](pytorch-cuda-benchmark.md#交换提议数与相关性)
+
 ## 仓库结构
 
 | 路径 | 职责或材料 |

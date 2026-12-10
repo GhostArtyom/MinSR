@@ -135,10 +135,12 @@ ReLU 的逐元素运算比精确 GELU 简单。RTX 4090 的历史前向计时中
 
 | 模型 | 普通训练 | 对称训练与测量 | 轨道大小 |
 | --- | --- | --- | ---: |
-| ResNet、卷积 Transformer、Transformer | 总 $S^z=0$ | 额外投影到自旋反演偶和 $A_1$ | 16 |
+| ResNet / 卷积 Transformer / Transformer | 总 $S^z=0$ | 额外投影到自旋反演偶和 $A_1$ | 16 |
 | Transformer（全程 $A_1$） | 总 $S^z=0$，满足 $A_1$ | 额外投影到自旋反演偶 | 2 |
 
 表中的轨道大小是对称训练和测量时，每个采样构型为实现投影而送入网络的输入数。三种模型还都具有零动量平移对称性。[ResNet 对称训练日志](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261203_111819/training_symm.log) · [卷积 Transformer 测量](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261203_030134/summary.json) · [Transformer 测量](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261203_053538/summary.json)
+
+ResNet 的外部轨道成员数在只内置 $A_1$、只内置自旋反演偶、两种都内置时分别为 2、8、1。[ResNet 内置对称性](pytorch-migration-plan.md#resnet-内置对称性)
 
 两种 Transformer 都用周期相对位移和全局平均，使振幅对晶格平移保持不变。全程满足 $A_1$ 的版本还让旋转或镜像等价的位移共用一个偏置。旋转或镜像整张构型时，注意力矩阵跟着格点一起重排。逐点层保持这一性质，全局平均后振幅保持不变。[相对位置偏置](#transformer-的结构) · [位置偏置实现](../quantax_torch/nn/transformer.py)
 

@@ -19,22 +19,36 @@ PyTorch 优化沿用原版的 Heisenberg 算符、Metropolis 采样和 MinSR 更
 
 | 环节 | 改动 |
 | --- | --- |
-| [交换采样](../quantax_torch/sampler/metropolis.py) | 用 CUDA Graph 重放交换提议。支持的普通训练、对称训练和测量在热化及采样时都在 GPU 上筛出异向自旋的提议，跳过同向交换的波函数求值。默认捕获所有采样链，捕获时遇到显存分配失败则分组复用图，保留原随机数生成顺序。 |
+| [交换采样](../quantax_torch/sampler/metropolis.py) | 用 CUDA Graph 重放交换提议。支持的普通训练、对称训练和测量在热化及采样时都在 GPU 上筛出异向自旋的提议，跳过同向交换的波函数求值。支持动态有效输入数的前向可捕获所有采样链，捕获时遇到显存分配失败则分组复用图，保留原随机数生成顺序。 |
 | [局域能量](../quantax_torch/operator/common_operators.py) | 在设备上分块筛选有效交换，分批求波函数并累加。对称性路径按设备计时选择前向批量，复用整批的 CUDA Graph 和缓冲区，余下交换走即时计算。 |
 | [卷积前向](../quantax_torch/nn/_periodic_cuda.py) | 普通训练采用 `channels_last` 存储布局。专用内核用 IEEE FP32 直接按周期坐标取值，省去显式填充，并在支持的层合并激活、残差加法或末端归约。64 通道的 3 × 3 卷积在各通道分块间复用周期坐标，覆盖局域能量和压缩采样。 |
 | [局域能量末端归约](../quantax_torch/nn/_periodic_cuda.py) | 10 × 10 方格上的 16 通道 ResNet 对称局域能量把 1600 个特征分成三个有效区间。平移权重均为 1 且缩放后特征和指数偏移的绝对值均不超过 300 时，用一个 FP64 指数和倒数计算每项的双曲正弦，再在归约后乘公共指数。超出范围时使用原始的双指数公式和归约。 |
 | [卷积反向](../quantax_torch/optimizer/_res_sum.py) | 对支持的 ResNet 块批量计算逐样本导数。训练示例直接采用支持的周期卷积反向，对称性专用反向直接归约同一样本的轨道成员。 |
-| [MinSR 导数中心化与缓存](../quantax_torch/optimizer/minsr.py) | CUDA 宽实值导数块用 [融合内核](../quantax_torch/optimizer/_cuda_center.py) 在 FP64 中心化、缩放并按需计算加权均值。按显存余量缓存处理后的导数或原生 FP32 导数，求解后只重算未缓存的块。 |
-| [MinSR Gram 矩阵](../quantax_torch/optimizer/_cuda_gram.py) | 对符合条件的实值 FP64 矩阵，在当前设备计时比较全矩阵乘法、三角分块和 cuBLAS `SYRK`。三角路径计算一侧再补齐。 |
+| [MinSR 导数中心化与缓存](../quantax_torch/optimizer/minsr.py) | 支持的实值导数块用 [融合内核](../quantax_torch/optimizer/_cuda_center.py) 在 FP64 中心化、缩放并按需计算加权均值。训练首步按设备显存预算选定缓存。整组导数超预算时，使用外部投影的 ResNet 可用 [GPU 参数分块](../quantax_torch/optimizer/_device_jacobian.py) 每次只生成所需的参数列，求解后重算未保存的导数。 |
+| [MinSR Gram 矩阵](../quantax_torch/optimizer/_cuda_gram.py) | CUDA 实值 ResNet 训练在找到兼容的本地 cuBLAS 库时，使用逐块 Ozaki FP64 `DSYRK` 累加下三角再补齐。原生路径可在当前设备计时比较全矩阵乘法、三角分块和 cuBLAS `SYRK`。大块 Ozaki 乘法在显存余量不足时回收 PyTorch 的空闲缓存，为 cuBLAS 腾出工作区。 |
 | [MinSR 特征值求解](../quantax_torch/optimizer/solver.py) | 对大型 FP64 矩阵用归约检查有限值，省去同尺寸布尔掩码。可用显存偏低时，按需释放空闲的 CUDA 分配器缓存。训练可指定 cuSOLVER 或 MAGMA 后端偏好。 |
 
 RTX 5060 Ti 上固定 16 × 16 权重和 10000 个样本，按基线、优化、优化、基线的顺序计时，对称局域能量及 MinSR 右端的平均耗时从 55.95 降到 51.92 秒/步，缩短 7.2%。右端和 MinSR 更新的相对范数差分别为 $3.88\times10^{-14}$ 和 $1.95\times10^{-10}$。对称训练第 135/136 步的故障快照重放后，两步的更新和全部 1000 个样本振幅均为有限值。[固定样本计时](../runs/benchmarks/torch-5060ti-symm-speed.ZzDxJn/production.jsonl) · [故障快照重放](../runs/benchmarks/torch-5060ti-symm-speed.ZzDxJn/snapshots.jsonl)
 
-专用 CUDA 内核按网络形状和 Triton 的设备及运行环境要求启用。周期卷积反向也会在 Triton 编译失败时回退。训练日志在同一行记录导数后端、缓存和每批样本数，另列 Gram 后端。[CUDA 开关](pytorch-migration-plan.md#cuda-开关)
+专用 CUDA 内核按网络形状和 Triton 的设备及运行环境要求启用。周期卷积反向也会在 Triton 编译失败时回退。训练日志在同一行记录导数后端、缓存和每批样本数。Gram 日志记录实际调用的矩阵乘法后端。混用多个后端时，另列各雅可比块的列数和对应后端。[CUDA 开关](pytorch-migration-plan.md#cuda-开关)
+
+只内置 $A_1$ 和两种都内置的 ResNet 可对采样的完整前向批次重放 CUDA Graph，尾批沿用实际批量。两种配置也支持普通训练的局域能量图重放。整数 CUDA 内核在一次启动中完成交换构型的读取与更新，波函数仍按原来的 cuDNN 批量和精度计算。[采样实现](../quantax_torch/sampler/metropolis.py) · [局域能量实现](../quantax_torch/operator/common_operators.py)
 
 `nsamples` 是采样链数。`max_parallel` 限制单次前向的输入数，按展开后的对称轨道成员计数。设置 `projected_forward_batch` 可在该上限内固定对称性前向批量。`jacobian_batch` 按求导的样本构型计数，中心化、Gram 矩阵和求解都使用全部样本。
 
-直接调用 PyTorch MinSR 且未指定 `jacobian_batch` 时，先用 GPU 空闲显存和分配器可复用缓存估算预算，再按进程上限截断，并预留设备总显存的 10%。整批求导逐参数块产出导数，按同时存在的激活、当前块的工作区和可能累积的导数缓存估算。拆批还要在求导时为全部样本组装原生精度的导数，再按状态精度为中心化预留空间。整批预算不足时，按拆批模型选择起始批量。有至少两个样本时，底层估算的起始批量至少为 2。PyTorch CUDA 训练示例默认采用 1000 个样本/批。单进程 CUDA 更新遇到显存不足时，先释放分配器中未使用的缓存，再缩减导数缓存或批量，用原样本重试，批量可降至一个样本。 [PyTorch MinSR 实现](../quantax_torch/optimizer/minsr.py) · [训练示例的默认批量](pytorch-migration-plan.md)
+直接调用 PyTorch MinSR 且未指定 `jacobian_batch` 时，先用 GPU 空闲显存和分配器可复用缓存估算预算，再按进程上限截断，并预留设备总显存的 10%。整批求导逐参数块产出导数，按同时存在的激活、当前块的工作区和可能累积的导数缓存估算。拆批还要在求导时为全部样本组装原生精度的导数，再按状态精度为中心化预留空间。整批预算不足时，按拆批模型选择起始批量。有至少两个样本时，底层估算的起始批量至少为 2。PyTorch CUDA 训练示例默认采用 1000 个样本/批。若计划的 GPU 缓存遇到显存不足，用原样本改为主机缓存，必要时将求导批量降至一个样本。 [PyTorch MinSR 实现](../quantax_torch/optimizer/minsr.py) · [训练示例的默认批量与缓存规划](pytorch-migration-plan.md#cuda-resnet-批量默认值)
+
+### Ozaki 矩阵乘法
+
+Ozaki 将一次高精度矩阵乘法拆成多次低精度矩阵乘法，再重构输出。Ozaki-I 将缩放后的操作数拆成定点分片，计算所需的分片乘积再按权重累加。Ozaki-II 用多个模数分别表示缩放后的整数，以 INT8 Tensor Core 计算各组乘积，再用中国剩余定理重构整数结果并恢复尺度。只要定点精度和模数范围足够，就能保留高精度结果所需的信息。输入缩放、数据转换、低精度乘法和输出重构都有成本，收益取决于矩阵形状和数值范围。[Ozaki-II 论文](https://arxiv.org/abs/2504.08009) · [NVIDIA cuBLAS 实现说明](https://developer.nvidia.com/blog/faster-scientific-simulations-with-new-fp64-algorithms-in-nvidia-cublas/)
+
+算法可以用于不同的目标精度，hipBLASLt 的 Ozaki-II 支持 FP32 和 FP64。当前 RTX 5060 Ti 上验证的是 cuBLAS 13.11 的 FP64 定点仿真。cuBLAS 另有用于 FP32 的 BF16x9，它把每个 FP32 操作数拆成三个 BF16 分量再组合乘积。cuBLAS 的支持表只列出计算能力 10.0 和 10.3。5060 Ti 的计算能力为 12.0，实际请求该模式时仍执行原生 FP32 内核。[hipBLASLt 精度仿真](https://rocm.docs.amd.com/projects/hipBLASLt/en/develop/how-to/fp-emulation.html) · [cuBLAS 精度仿真](https://docs.nvidia.com/cuda/cublas/index.html#floating-point-emulation) · [内核记录](../runs/benchmarks/5060ti-ozaki-pipeline.zzFDF7/graph-dispatch.jsonl)
+
+MinSR 的逐块 Gram 乘法复用每个雅可比块，生成大量样本对的点积。实数 Gram 矩阵对称，`DSYRK` 只累加下三角，最后补齐一次。完整特征分解后的投影和 $J^\mathsf{T}v$ 每次只乘一个向量，实测 Ozaki 的转换和重构在这类形状上明显增加耗时。[RTX 4090 三规格实测](pytorch-cuda-benchmark.md#10000-样本的三种-resnet-与-ozaki-gram) · [RTX 5060 Ti 分项实测](pytorch-cuda-benchmark.md#ozaki-在训练和测量中的适用范围)
+
+### 局域能量的构型复用
+
+一批 10,000 样本的对称训练中，2,227,668 个相连构型及其对称代表均无重复。3 × 3 周期卷积中，交换两处自旋会影响首层 12–14 个格点，在 10 × 10 方格上最迟到第 5 层即可覆盖全格点，局部重算的收益主要限于浅层。[相连构型统计](../runs/benchmarks/torch-symm-local-energy.dc3YNM/trained.jsonl) · [周期卷积与读出](pytorch-migration-plan.md#网络如何保证这些对称性)
 
 ## JAX：设备端局域能量
 

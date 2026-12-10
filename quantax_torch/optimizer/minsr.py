@@ -1,25 +1,39 @@
 import logging
 import math
 import re
+import sys
+from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, distribution
 from itertools import islice
 from operator import index
+from pathlib import Path
 
 import torch
 from torch import distributed
 from torch.func import functional_call, vjp, vmap
 
-from ._cuda_gram import add_gram_lower_, add_gram_tiled_, mirror_gram_, tune_gram
+from ._cuda_gram import OzakiGram, OzakiLibraryUnavailable, add_gram_lower_, add_gram_tiled_, mirror_gram_, tune_gram
+from ._device_jacobian import DeviceJacobianPlan, device_jacobian_adjoint, device_jacobian_blocks, plan_device_jacobian
 from ._res_sum import batched_res_sum_vjp
 from .solver import minsr_pinv_eig
 from .tdvp import TDVP, _stack_components
 from ..nn import Sequential
 from ..nn._cuda_support import periodic_cuda_issue
+from ..nn.sum_nets import ResBlock
 from ..nn.transformer import _ConvTransformerBlock, _PeriodicTransformerBlock
 from ..sampler import Samples
 
 
 _DERIVATIVE_CACHE_BYTES = 320 * 2**20
 _HOST_JACOBIAN_BLOCK_BYTES = 2 * 2**30
+
+
+@dataclass(frozen=True)
+class _JacobianCachePlan:
+    samples: int
+    cache: str | None
+    retain_before: int | None = None
+    device_plan: DeviceJacobianPlan | None = None
 
 
 def _cuda_memory(device):
@@ -93,9 +107,13 @@ class MinSR(TDVP):
 
     ``jacobian_batch`` bounds the number of sampled configurations in a
     derivative batch. When omitted, CUDA chooses it from allocator headroom
-    and estimated temporary storage. Single-GPU real FP32 derivatives that
-    exceed the CUDA memory budget are cached on the host. Gram construction
-    and the solve use all samples in double precision.
+    and estimated temporary storage. Call ``plan_jacobian_cache`` before the
+    first update to reuse a CUDA cache plan throughout training. Gram
+    construction and the solve use all samples in double precision.
+
+    ``ozaki_cublas`` optionally selects a cuBLAS shared library for real
+    single-device FP64 Gram updates with Ozaki DSYRK. "auto" tries the
+    version installed as a project dependency on eligible devices.
 
     ``energy_spike_guard`` centers the right-hand side at the reweighted
     mean when the two energy means differ by more than three weighted
@@ -105,7 +123,7 @@ class MinSR(TDVP):
     """
 
     def __init__(self, state, hamiltonian, solver=None, *, jacobian_batch=None, process_group=None, logger=None,
-                 local_energy_observer=None, tune_cuda_backends=True, energy_spike_guard=False):
+                 local_energy_observer=None, tune_cuda_backends=True, energy_spike_guard=False, ozaki_cublas=None):
         super().__init__(state, hamiltonian, solver=minsr_pinv_eig() if solver is None else solver,
                          local_energy_observer=local_energy_observer, energy_spike_guard=energy_spike_guard)
         if self.vs_type == 1:
@@ -123,16 +141,51 @@ class MinSR(TDVP):
         complex_derivatives = self.vs_type == 2 or self._complex_params or state.dtype.is_complex
         self._derivative_dtype = torch.complex128 if complex_derivatives else torch.float64
         self._gram_dtype = torch.float64 if self.vs_type == 2 else self._derivative_dtype
+        self._ozaki_gram = self._init_ozaki_gram(ozaki_cublas, complex_derivatives)
         self._vjp_backends = set()
         self._vjp_backend_choices = {}
         self._gram_backends = set()
+        self._gram_block_backends = []
         self._gram_backend_choices = {}
         self._tune_cuda_backends = tune_cuda_backends
         self._default_gram_backend = None if tune_cuda_backends else "tiled GEMM"
         self._last_cache_plan = (None, None)
+        self._planned_cache = None
         self._cache_limit = None
         self._jacobian_batch_limit = None
         self._last_jacobian_batch = None
+
+    def _init_ozaki_gram(self, library, complex_derivatives):
+        if library is None:
+            return None
+        device = self.state.device
+        eligible = (self.process_group is None and device.type == "cuda"
+                    and self.vs_type == 0 and not complex_derivatives)
+        if library != "auto":
+            if not eligible:
+                raise ValueError("Ozaki DSYRK requires a real single-device CUDA MinSR state.")
+            return OzakiGram(library, device)
+
+        if (not eligible or torch.are_deterministic_algorithms_enabled()
+                or torch.cuda.get_device_capability(device) < (8, 0)):
+            return None
+        try:
+            package = distribution("nvidia-cublas")
+        except PackageNotFoundError:
+            path = Path(sys.prefix) / "lib" / "minsr-cublas" / "libcublas.so.13"
+        else:
+            path = package.locate_file("nvidia/cu13/lib/libcublas.so.13")
+        if not path.is_file():
+            return None
+        try:
+            return OzakiGram(path, device)
+        except (OSError, AttributeError, OzakiLibraryUnavailable) as error:
+            self._logger.warning(f"Local Ozaki cuBLAS unavailable. Using native Gram. {error}")
+            return None
+
+    @property
+    def ozaki_cublas(self):
+        return None if self._ozaki_gram is None else self._ozaki_gram.path
 
     def _derivative_batch(self, spins, *, host_cache=False):
         count = len(spins)
@@ -152,7 +205,7 @@ class MinSR(TDVP):
         widest_block = max((sum(p.numel() for p in block.parameters() if p.requires_grad) for block in blocks),
                            default=total_params)
         channels = max((p.shape[0] for p in params if p.ndim >= 3), default=1)
-        orbit = self.state.nsymm
+        orbit = self.state.nsymm * max(getattr(net, "direction_count", 1) for net in self.state.ansatz)
         feature_bytes = orbit * self.state.nsites * channels * dtype_bytes
         derivative_bytes = dtype_bytes * (2 if self.vs_type == 2 else 1)
         activations = 2 * (len(blocks) + 4) * feature_bytes
@@ -185,12 +238,13 @@ class MinSR(TDVP):
         shapes = [x.shape[1:-1] for x in inputs]
         positions = []
         endpoints = []
-        for (prefix, blocks, tail), x in zip(self._layers, inputs):
+        for net, (prefix, blocks, tail), x in zip(self.state.ansatz, self._layers, inputs, strict=True):
             orbit_size = math.prod(x.shape[1:-1])
             chunks = []
             ends = []
             forward_batch = self.state.max_parallel
-            max_samples = len(spins) if forward_batch is None else max(1, forward_batch // orbit_size)
+            directions = getattr(net, "direction_count", 1)
+            max_samples = len(spins) if forward_batch is None else max(1, forward_batch // (orbit_size * directions))
             for s in x.reshape(len(spins), orbit_size, -1).split(max_samples):
                 def apply(module, values):
                     result = _on_orbits(module, values.flatten(0, 1))
@@ -229,16 +283,28 @@ class MinSR(TDVP):
         return positions, real, imag
 
     @torch.no_grad()
-    def _block_vjp(self, block, x, delta_real, delta_imag, propagate):
+    def _block_vjp(self, block, x, delta_real, delta_imag, propagate, *, selected=None):
         if delta_imag is None and not self._complex_params:
-            result = batched_res_sum_vjp(block, x, delta_real, propagate, self.state.max_parallel,
-                                         self._vjp_backend_choices, tune_backend=self._tune_cuda_backends)
+            directions = (x.ndim == 6 and type(block) is Sequential and len(block)
+                          and type(block[0]) is ResBlock and block[0].conv1.weight.ndim == 4)
+            features = x.flatten(1, 2) if directions else x
+            delta = delta_real.flatten(1, 2) if directions else delta_real
+            result = batched_res_sum_vjp(block, features, delta, propagate, self.state.max_parallel,
+                                         self._vjp_backend_choices, tune_backend=self._tune_cuda_backends,
+                                         selected=selected)
             if result is not None:
                 jac, upstream, periodic = result
                 self._vjp_backends.add("periodic" if periodic else "unfold")
+                if directions and upstream is not None:
+                    upstream = upstream.unflatten(1, x.shape[1:3])
                 return jac, upstream, None
         self._vjp_backends.add("autograd")
-        params = _active_params(block)
+        if selected is None:
+            params = _active_params(block)
+        else:
+            selected_params = {p for conv in selected for p in conv.parameters()}
+            params = {name: p.detach() for name, p in block.named_parameters()
+                      if p.requires_grad and p in selected_params}
 
         def backward_one(x, real, imag=None):
             if propagate:
@@ -258,9 +324,8 @@ class MinSR(TDVP):
 
         chunk = None
         if (x.is_cuda and self.state.max_parallel is not None and type(block) is Sequential
-                and any(type(layer) is _ConvTransformerBlock
-                        or (self.state.nsymm > 2 and type(layer) is _PeriodicTransformerBlock)
-                        for layer in block)):
+                and (selected is not None or any(type(layer) is _ConvTransformerBlock
+                     or (self.state.nsymm > 2 and type(layer) is _PeriodicTransformerBlock) for layer in block))):
             chunk = max(1, self.state.max_parallel // x.shape[1])
         batched = vmap(backward_one, chunk_size=chunk)
         if delta_imag is None:
@@ -353,7 +418,9 @@ class MinSR(TDVP):
         block = _stack_components(centered) if self.vs_type == 2 else centered
         return (block, mean) if with_mean else block
 
-    def get_Tmat(self, samples, *, _blocks=None, _native_cache=False, _retain_before=None, _host_cache=False):
+    def get_Tmat(self, samples, *, _blocks=None, _native_cache=False, _retain_before=None, _host_cache=False,
+                 _device_plan=None):
+        self._gram_block_backends.clear()
         size = samples.nsamples * (2 if self.vs_type == 2 else 1)
         dtype = self._gram_dtype
         T = torch.zeros((size, size), device=self.state.device, dtype=dtype)
@@ -362,7 +429,8 @@ class MinSR(TDVP):
         rank = 0 if group is None else distributed.get_rank(group)
         world = 1 if group is None else distributed.get_world_size(group)
         tile = 128 if size <= 1024 else 256 if size <= 4096 else 512
-        tune = (group is None and self.vs_type == 0 and T.is_cuda and dtype == torch.float64 and size >= 512
+        tune = (self._ozaki_gram is None and group is None and self.vs_type == 0
+                and T.is_cuda and dtype == torch.float64 and size >= 512
                 and not torch.are_deterministic_algorithms_enabled()
                 and not (torch.is_grad_enabled() and samples.reweight_factor.requires_grad))
         if tune:
@@ -371,16 +439,28 @@ class MinSR(TDVP):
         backend = "full GEMM"
         mirror = False
         lower_only = False
-        if _host_cache:
+        if _device_plan is not None:
+            blocks = device_jacobian_blocks(self, samples.spins, _device_plan)
+        elif _host_cache:
             blocks = self._host_jacobian_blocks(samples.spins)
         elif _native_cache:
             blocks = self._native_jacobian_blocks(samples.spins)
         else:
             blocks = self.jacobian_blocks(samples.spins)
         weight = samples.reweight_factor
+        if _device_plan is not None:
+            weight = weight.to(self._derivative_dtype)
+            scale = (weight / samples.nsamples).sqrt()[:, None]
+            width = min(max(_device_plan.widths), _device_plan.columns)
+            scratch = torch.empty((size * width,), dtype=dtype, device=T.device)
         for i, raw in blocks:
             owned = i % world == rank
-            if owned and type(self) is MinSR:
+            if _device_plan is not None:
+                block = scratch[:raw.numel()].view(raw.shape)
+                block.copy_(raw)
+                mean = (block.mT @ weight) / samples.nsamples
+                block.sub_(block.mean(dim=0)).mul_(scale)
+            elif owned and type(self) is MinSR:
                 block, mean = self._normalized_block(raw, weight, with_mean=True)
             else:
                 jac = raw.to(self._derivative_dtype)
@@ -398,19 +478,28 @@ class MinSR(TDVP):
                             with torch.cuda.device(T.device):
                                 self._gram_backend_choices[key] = tune_gram(T, block, tile)
                         backend = self._gram_backend_choices[key]
-                if wide and backend == "cuBLAS SYRK" and add_gram_lower_(T, block):
+                if self._ozaki_gram is not None:
+                    self._ozaki_gram.add_lower_(T, block)
                     lower_only = True
-                    self._gram_backends.add("cuBLAS SYRK")
+                    block_backend = "Ozaki FP64 DSYRK"
+                elif wide and backend == "cuBLAS SYRK" and add_gram_lower_(T, block):
+                    lower_only = True
+                    block_backend = "cuBLAS SYRK"
                 elif wide and backend == "tiled GEMM":
                     add_gram_tiled_(T, block, tile)
                     mirror = True
-                    self._gram_backends.add("tiled GEMM")
+                    block_backend = "tiled GEMM"
                 else:
                     T.addmm_(block, block.mH)
-                    self._gram_backends.add("full GEMM")
+                    block_backend = "full GEMM"
+                self._gram_backends.add(block_backend)
+                self._gram_block_backends.append((i, block.shape[1], block_backend))
                 if _blocks is not None and (_retain_before is None or i < _retain_before):
                     _blocks.append(raw if _native_cache else block)
                 del block
+            # Advancing the device iterator can allocate the next full-sample
+            # group. Drop the current view before requesting another one.
+            del raw
         if not means:
             raise ValueError("MinSR requires trainable parameters.")
         if lower_only or mirror:
@@ -461,23 +550,24 @@ class MinSR(TDVP):
         weights = gather(samples._unnormalized_weight)
         return Samples(gather(samples.spins), gather(samples.wave_function), weights / weights.mean())
 
-    def _cache_budget(self, samples, element_size):
+    def _cache_budget(self, samples, element_size, memory=None):
         device = samples.spins.device
         try:
-            available, total = _cuda_memory(device)
+            available, total = _cuda_memory(device) if memory is None else memory
         except RuntimeError:
             return _DERIVATIVE_CACHE_BYTES
         # Account for the Gram, eigensolver copies/workspace, and allocator headroom.
         solve_reserve = 3 * samples.nsamples**2 * element_size + max(512 * 2**20, total // 10)
         return max(0, int(available) - solve_reserve)
 
-    def _cache_plan(self, samples, element_size):
+    def _cache_plan(self, samples, element_size, *, memory=None):
         if (type(self) is not MinSR or self.process_group is not None or self.state.device.type != "cuda"
                 or self.vs_type != 0 or self._complex_params):
             return None, None
         params = tuple(self.state.parameters())
         elements = samples.nsamples * sum(p.numel() for p in params)
-        budget = self._cache_budget(samples, element_size)
+        budget = (self._cache_budget(samples, element_size) if memory is None
+                  else self._cache_budget(samples, element_size, memory))
         fp32 = self._derivative_dtype == torch.float64 and all(p.dtype == torch.float32 for p in params)
         if fp32 and elements * 4 > max(budget, _DERIVATIVE_CACHE_BYTES):
             return "host", None
@@ -502,6 +592,77 @@ class MinSR(TDVP):
         return "native", None
 
     @torch.no_grad()
+    def plan_jacobian_cache(self, samples):
+        """Choose the cache after the training sampler and energy workspaces are live."""
+        if (type(self) is not MinSR or self.process_group is not None or self.state.device.type != "cuda"
+                or self.vs_type != 0 or self._derivative_dtype != torch.float64
+                or any(p.dtype != torch.float32 for p in self.state.parameters())):
+            return
+        count = samples.nsamples
+        try:
+            available, total = _cuda_memory(self.state.device)
+        except RuntimeError:
+            return
+        cache, retain_before = self._cache_plan(samples, self._derivative_dtype.itemsize, memory=(available, total))
+        device_plan = None
+        budget = max(0, available - max(512 * 2**20, total // 10))
+        if cache in ("native", "host") and self._supports_device_jacobian():
+            _, groups, _ = self._layers[0]
+            widths = tuple(sum(p.numel() for p in group.parameters() if p.requires_grad) for group in groups)
+            width = max(widths)
+            gram = count**2 * self._gram_dtype.itemsize
+            tile = count * width * self._derivative_dtype.itemsize
+            channels = groups[0][0].conv2.weight.shape[0]
+            row = self.state.nsymm * self.state.nsites * channels * 4
+            batch = self._derivative_batch(samples.spins, host_cache=cache == "host")
+            vjp = batch * ((len(groups) + 3) * row + 2 * width * 4)
+            raw_cache = count * sum(widths) * 4
+            native = raw_cache + max(6 * gram, gram + max(3 * tile, vjp))
+            if cache == "host" or retain_before is not None or native > budget:
+                host_columns = max(1, _HOST_JACOBIAN_BLOCK_BYTES // (count * self._derivative_dtype.itemsize))
+                columns = host_columns if cache == "host" else width
+                # In the projected case, retaining every intermediate for
+                # 16 orbit members can trigger physical VRAM paging under WSL.
+                save_features = self.state.nsymm == 1 or raw_cache <= budget
+                device_plan = plan_device_jacobian(samples=count, batch=batch, widths=widths, columns=columns,
+                                                   host_columns=host_columns, feature_bytes=row, budget=budget,
+                                                   save_features=save_features)
+                if device_plan is None:
+                    cache, retain_before = "host", None
+                else:
+                    cache, retain_before = "device-blocked", int(not device_plan.sliced)
+        self._planned_cache = _JacobianCachePlan(count, cache, retain_before, device_plan)
+        detail = "" if device_plan is None else (f" | {device_plan.raw_columns} columns/VJP pass"
+                                                  f" | {min(device_plan.raw_columns, device_plan.columns)} columns/Gram tile")
+        self._logger.info(f"CUDA MinSR Jacobian cache plan: {cache or 'off'} | "
+                          f"{available / 2**30:.2f} GiB available, {budget / 2**30:.2f} GiB budget{detail}")
+
+    def _supports_device_jacobian(self):
+        state = self.state
+        if (self._ozaki_gram is None or len(self._layers) != 1
+                or not (state._default_input and state._default_output) or not state.max_parallel
+                or state.nsymm not in (1, 16) or torch.is_autocast_enabled("cuda")
+                or torch.are_deterministic_algorithms_enabled() or periodic_cuda_issue(state.device) is not None):
+            return False
+        with torch.cuda.device(state.device):
+            if torch.cuda.is_current_stream_capturing():
+                return False
+        net = state.ansatz[0]
+        if type(net) is not Sequential or getattr(net, "config", {}).get("ressum_symmetry", "external") != "external":
+            return False
+        hooks = torch.nn.modules.module
+        if (hooks._global_forward_hooks or hooks._global_forward_pre_hooks
+                or any(module._forward_hooks or module._forward_pre_hooks for module in net.modules())):
+            return False
+        _, groups, _ = self._layers[0]
+        return len(groups) > 1 and all(
+            type(group) is Sequential and all(
+                type(layer) is ResBlock and not layer.bond_input and layer.conv1.weight.ndim == 4
+                for layer in group
+            ) for group in groups
+        )
+
+    @torch.no_grad()
     def get_step(self, samples):
         samples = self._gather_samples(samples)
         return self._step_with_retry(samples, self.get_Ebar(samples))
@@ -513,6 +674,7 @@ class MinSR(TDVP):
 
         initial_batch_limit = self._jacobian_batch_limit
         initial_cache_limit = self._cache_limit
+        initial_plan = self._planned_cache
         try:
             while True:
                 try:
@@ -523,12 +685,18 @@ class MinSR(TDVP):
                         self.jacobian_batch or samples.nsamples, samples.nsamples,
                     )
                     expanded_cache = self._cache_limit is None and self._last_cache_plan[0] == "native"
-                    if current <= 1 and not expanded_cache:
+                    planned_gpu = (self._planned_cache is not None and self._planned_cache.samples == samples.nsamples
+                                   and self._planned_cache.cache in ("native", "normalized", "device-blocked"))
+                    if current <= 1 and not (planned_gpu or expanded_cache):
                         raise
                     message = str(error)
                 # Release references held by the failed attempt before
                 # returning unused CUDA allocator blocks to the driver.
                 torch.cuda.empty_cache()
+                if planned_gpu:
+                    self._planned_cache = _JacobianCachePlan(samples.nsamples, "host")
+                    self._logger.warning("MinSR CUDA out of memory. Retrying with a host Jacobian cache.")
+                    continue
                 if expanded_cache:
                     self._cache_limit = _DERIVATIVE_CACHE_BYTES
                     self._logger.warning("MinSR CUDA out of memory. Retrying with a smaller derivative cache.")
@@ -540,15 +708,29 @@ class MinSR(TDVP):
         except BaseException:
             self._jacobian_batch_limit = initial_batch_limit
             self._cache_limit = initial_cache_limit
+            self._planned_cache = initial_plan
             raise
 
     def _step_from_energy(self, samples, Ebar):
         self._last_jacobian_batch = None
         self._vjp_backends.clear()
         self._gram_backends.clear()
-        cache, retain_before = self._cache_plan(samples, self._derivative_dtype.itemsize)
+        planned = self._planned_cache
+        device_plan = None
+        if planned is not None and planned.samples == samples.nsamples:
+            cache, retain_before, device_plan = planned.cache, planned.retain_before, planned.device_plan
+        else:
+            cache, retain_before = self._cache_plan(samples, self._derivative_dtype.itemsize)
         self._last_cache_plan = cache, retain_before
-        if cache is None:
+        if device_plan is not None:
+            self._last_jacobian_batch = device_plan.batch
+            blocks = []
+            T = self.get_Tmat(samples, _blocks=blocks, _native_cache=True, _retain_before=retain_before,
+                              _device_plan=device_plan)
+            v = self._solve(T, Ebar)
+            del T
+            step = device_jacobian_adjoint(self, samples, v, blocks, device_plan)
+        elif cache is None:
             T = self.get_Tmat(samples)
             step = self.solve(samples, T, Ebar)
         else:
@@ -583,3 +765,7 @@ class MinSR(TDVP):
         detail = f" | {batch} samples/batch" if batch is not None else ""
         logger.info(f"CUDA MinSR derivatives: {vjp} | cache={cache_status}{detail}")
         logger.info(f"CUDA MinSR Gram: {gram}")
+        if len(self._gram_backends) > 1:
+            gram_blocks = ", ".join(f"block {index} ({width} columns) via {backend}"
+                                    for index, width, backend in self._gram_block_backends)
+            logger.info(f"CUDA MinSR Gram blocks ({self._gram_dtype}): {gram_blocks}")

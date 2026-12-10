@@ -44,7 +44,9 @@
 
 对称训练和测量的前向输入按轨道成员计。可用 `--projected-forward-batch` 覆盖这两个阶段的采样前向批量。局域能量前向和训练雅可比分别用 `--local-energy-forward-batch` 和 `--jacobian-batch` 覆盖。局域能量默认批量受 `max_parallel` 限制并向下取整到完整轨道。局域能量和雅可比计算遇到显存不足时会用原样本缩批重试。首步日志记录前向上限和实际局域能量及雅可比批量。[RTX 4090 实测耗时](pytorch-cuda-benchmark.md#rtx-4090-实测) · [训练和测量实现](../examples_torch/workflows.py)
 
-两个训练阶段的中心化和求解使用全部样本。符合条件的宽 Gram 块使用分块 GEMM，特征分解默认使用 PyTorch `default`。
+每个 CUDA 训练阶段在热化并计算首批局域能量后规划雅可比缓存，用当时的可用显存为导数和 FP64 工作区安排预算。显存足够时把完整雅可比留在 GPU。二维实值 ResNet 在 `external` 模式下使用 Ozaki 时，完整缓存超预算可逐参数组构造 Gram。整组也放不下时，每次只生成所需的部分参数列，按原顺序每次累加一个 Gram 块，求解后重算未保留的导数。仍超预算时使用主机缓存。首步日志记录显存预算、缓存方式及每次处理的列数，后续步沿用。运行中遇到显存不足时使用原构型和求解右端切换缓存，必要时缩小求导批量。普通和对称训练分别规划，固定权重测量只用到采样和局域能量。[缓存规划代码](../quantax_torch/optimizer/minsr.py) · [参数分块代码](../quantax_torch/optimizer/_device_jacobian.py)
+
+两个训练阶段的中心化和求解使用全部样本。CUDA 实值 ResNet 训练默认使用项目依赖中的 cuBLAS 13.11.0.59，通过逐块 Ozaki FP64 `DSYRK` 构造 Gram。环境缺少兼容库时沿用原生路径。特征分解默认使用 PyTorch `default`，训练日志记录实际采用的 Gram 后端。[CUDA 开关](#cuda-开关)
 
 独立调优命令可继续读写历史调优记录，默认目录为 `~/.cache/minsr/torch-cuda-tuning/`，设置 `XDG_CACHE_HOME` 后以该目录为根。正式训练和测量直接使用配置值。[独立调优记录](../examples_torch/_cuda_tuning.py)
 
@@ -74,6 +76,27 @@ ResNet 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 独立测量默认写入 `runs/measurements/<system>/<timestamp>/`。故障排查用 `--output-dir runs/diagnostics`，临时测试用 `--output-dir runs/.tmp/<测试名>`。
 
+### ResNet 内置对称性
+
+实值 ResNet 在周期方格上可用 `--ressum-symmetry` 选择下表的结构。外部轨道成员数对应对称训练和测量，每个外部成员再经过表中的内部方向数。[网络实现](../quantax_torch/nn/_symmetric_res_sum.py) · [训练与测量的对称分派](../examples_torch/workflows.py)
+
+| 选项 | 网络中的变换 | 外部轨道成员数 | 内部方向数 |
+| --- | --- | ---: | ---: |
+| `external` (默认) | ResNet 的点群和自旋反演由外部投影实现 | 16 | 1 |
+| `spin` | 输入是右邻和下邻的自旋乘积，全局翻转前后输入相同。 | 8 | 1 |
+| `a1` | 8 个旋转/镜像共用同一套完整卷积核，通过所有残差块后再平均有符号振幅。 | 2 | 8 |
+| `both` | 对 8 个旋转/镜像版本采用 `spin` 的输入，再用 `a1` 的读出平均振幅。 | 1 | 8 |
+
+内置对称性从初始化起生效，检查点须匹配 `ressum_symmetry` 和 `ressum_symmetry_version`。默认 ResNet 的权重使用 `external`，可在对称阶段直接加入外部投影。选 `a1` 时，普通阶段已有 $A_1$，对称阶段再加入自旋反演投影。选 `both` 时，两个训练阶段使用同一对称扇区。加载早期内置对称性检查点时加 `--ressum-symmetry-version 1`，其结构使用首层方向平均、按点群轨道共享卷积系数或无偏置卷积后取绝对值。[流水线](../examples_torch/run_pipeline.py) · [对称分派](../examples_torch/workflows.py)
+
+#### 网络如何保证这些对称性
+
+自旋翻转会同时改变两个相邻自旋的符号，乘积保持不变。周期方格连通，右邻和下邻的乘积确定了构型相对于任一格点的自旋方向。点群变换会重新排列内部的 8 个方向，最后平均的振幅保持不变。新版每个 3 × 3 卷积核保留 9 个独立系数，`spin` 和 `both` 的首层使用两个输入通道。周期卷积和全格点平均实现零动量读出，交换采样保持总 $S^z=0$。[内置结构](../quantax_torch/nn/_symmetric_res_sum.py) · [全局读出](../quantax_torch/nn/nqs_layers.py#L18) · [交换采样](../quantax_torch/sampler/metropolis.py)
+
+#### 原论文为何使用外部投影
+
+原论文的 CNN 已内置平移对称性，点群和自旋反演由式 (29) 对已训练的波函数做外部投影。外部投影可复用主干权重，通过投影权重选择扇区。论文未交代为何采用外部投影。`a1 v2` 在固定权重下给出相同的点群投影，`spin v2` 用相邻自旋乘积作为网络输入。[论文 Methods 式 (28)–(29)](Chen-2024-MinSR/paper.pdf#page=8) · [投影开销](Chen-2024-MinSR/paper.pdf#page=18) · [内置对称性基准](pytorch-cuda-benchmark.md#内置对称性的分项耗时)
+
 ### Transformer 波函数
 
 用 `--architecture conv-transformer` 或 `--architecture transformer` 在同一个 10 × 10 周期方格上运行三阶段管线。两种模型的结构、对称性、批量设置和验收步骤见[方格自旋模型的神经量子态架构](transformer-nqs-architectures.md)。
@@ -87,11 +110,20 @@ ResNet 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 | `projected_forward_batch` | 按展开后的对称轨道成员设置采样前向批量，受 `max_parallel` 限制。压缩采样按完整轨道向下取整。CUDA ResNet 默认用 4096。 |
 | `local_energy_forward_batch` | 单独设置局域能量前向批量，按轨道成员计，须为轨道大小的整数倍且至多为 `max_parallel`。Transformer 启用局域能量重放时，自动批量至多为 512。 |
 | `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练中 ResNet、卷积 Transformer 的专用周期卷积前向。注意力融合独立分派。 |
-| `projected_local_energy_graph` | 控制对称训练、测量及两种 Transformer 普通训练中的局域能量 CUDA Graph 重放。 |
-| `projected_exchange_graph` | 控制 ResNet 和卷积 Transformer 在对称训练、测量中的采样 CUDA Graph 重放。 |
+| `projected_local_energy_graph` | 控制对称训练、测量及两种 Transformer 普通训练中的局域能量 CUDA Graph 重放，也覆盖内置 $A_1$ 的 ResNet 普通训练。 |
+| `projected_exchange_graph` | 控制 ResNet 和卷积 Transformer 在对称训练、测量中的采样 CUDA Graph 重放，也控制内置 $A_1$ 的 ResNet 普通训练的整批前向重放。 |
 | `eigh_backend` | 训练进程的 CUDA 线性代数后端偏好。省略或传入 `default` 时采用 PyTorch 默认分派，`cusolver` 和 `magma` 分别优先使用 cuSOLVER 和 MAGMA。日志显示当前偏好。大型 FP64 求解在可用显存偏低时可释放空闲缓存，显式选择 MAGMA 时跳过这一步。 |
+| `ozaki_cublas` | 默认 `"auto"`，由训练入口使用项目安装的 `nvidia-cublas`。可用 `--ozaki-cublas /path/to/libcublas.so.13` 显式指定 cuBLAS 13.10 或更新的共享库，也可用 `--no-ozaki` 或在配置中设为 `None` 选择原生 Gram。Ozaki 在独立句柄上用 FP64 `DSYRK` 累加各雅可比块的下三角，再补齐矩阵。 |
 
 专用前向核在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量重放需要兼容的前向实现，整批复用 CUDA Graph，尾批直接求值。ResNet 的压缩采样会先尝试用一张图处理所有链，显存不足时再分组重放。卷积 Transformer 通常重放固定批量的采样前向，部分普通训练配置可以重放完整提议。实际路径可查训练日志和测量摘要。[CUDA 分派](../examples_torch/workflows.py) · [采样重放](../quantax_torch/sampler/metropolis.py)
+
+### Ozaki 所用的 cuBLAS 版本
+
+CUDA Toolkit 13.5 基础版的 cuBLAS 13.10.0.20 已支持 FP64 `DSYRK` 的 Ozaki-II。已在 RTX 5060 Ti 上验证 PyTorch `+cu128` 单独加载 13.5 Update 1 的 cuBLAS 13.11.0.59。新版库用于 Gram 构造，完整特征分解和伴随雅可比乘法使用 PyTorch 的 FP64 路径。[基础版发布说明](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-toolkit-release-notes/index.html) · [Update 1 发布说明](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html) · [Ozaki 原理](implementation-improvements.md#ozaki-矩阵乘法) · [训练与测量分项实测](pytorch-cuda-benchmark.md#ozaki-在训练和测量中的适用范围)
+
+`uv sync --locked --inexact` 将 NVIDIA 的 `nvidia-cublas==13.11.0.59` 及其 NVRTC 依赖装进项目 `.venv`，即可运行默认的 Ozaki 路径。PyTorch `2.10.0+cu128` 自带的 CUDA 12.8 路径用于其余运算。训练无需另装 Toolkit 或手工复制共享库。旧环境没安装 `nvidia-cublas` 时仍可从 `.venv/lib/minsr-cublas/` 加载手工安装的库。[项目依赖](../pyproject.toml) · [锁文件](../uv.lock)
+
+RTX 4090 的 ResNet 30 × 64 的普通和对称阶段各用 10,000 个固定样本复测。直接加载 Python 包时，Gram 与参数更新均和 Toolkit 13.5 Update 1 内的同版本 cuBLAS 逐元素一致。RTX 5060 Ti 的训练入口已验证默认加载、显式指定与关闭 Ozaki 三种配置。[4090 固定输入](../runs/benchmarks/pytorch-locked-cublas.n3SpMw/run-console.log) · [5060 Ti 入口检查](../runs/benchmarks/pytorch-locked-cublas.n3SpMw/entry-console.log)
 
 ## 数值验收
 

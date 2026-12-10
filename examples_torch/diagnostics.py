@@ -176,8 +176,10 @@ class StepDiagnostics:
         row["events"] = "|".join(dict.fromkeys(flags))
 
         if self.training or flags:
+            library = None if optimizer is None else optimizer.ozaki_cublas
             snapshot = {
-                "version": 1, "stage": self.stage, "step": self.step, "config": self.config,
+                "version": 1, "stage": self.stage, "step": self.step,
+                "config": self.config | {"ozaki_cublas": None if library is None else str(library)},
                 "state_dicts_before_update": self.weights, "parameter_names": self.parameter_names,
                 "batch_before_update": batch, "solver_attempts": self.solver_attempts,
                 "scaled_step_argument": self.scaled_step, "maximum_before_update": self.maximum,

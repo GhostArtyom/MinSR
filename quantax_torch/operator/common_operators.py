@@ -79,7 +79,10 @@ def _local_energy_graph_backend(state):
     net = state.ansatz[0]
     periodic = sys.modules.get("quantax_torch.nn._periodic_cuda")
     if (periodic is not None and inference is periodic.res_sum_forward
-            and periodic.supports_counted_res_sum(net)):
+            and (periodic.supports_counted_res_sum(net)
+                 or (type(net) is Sequential and getattr(net, "config", {}).get("ressum_symmetry")
+                     in ("spin", "a1", "both")
+                     and not any(layer._forward_hooks or layer._forward_pre_hooks for layer in net.modules())))):
         return net, partial(inference, local_energy=True)
     attention = sys.modules.get("quantax_torch.nn._attention_cuda")
     if (attention is not None and type(net) is Sequential
@@ -104,8 +107,10 @@ class _LocalEnergyGraph:
         self.stream.wait_stream(current)
         with torch.cuda.stream(self.stream):
             # Warm up without including an extra batch in the estimator or scale.
-            accumulate(self.configs, self.result, self.src[0], self.term[0], indices)
-            maximum.copy_(saved_maximum)
+            try:
+                accumulate(self.configs, self.result, self.src[0], self.term[0], indices)
+            finally:
+                maximum.copy_(saved_maximum)
         current.wait_stream(self.stream)
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.stream(self.stream):
@@ -150,8 +155,11 @@ def _replay_exchange(accumulate, configs, rows, terms, chunk, result, state, bon
                 and len(previous[1].configs) >= len(configs)):
             workspace = previous[1]
         else:
-            workspace = _LocalEnergyGraph(accumulate, configs, result, rows, terms, chunk, state._maximum,
-                                          current, None if previous is None else previous[1])
+            try:
+                workspace = _LocalEnergyGraph(accumulate, configs, result, rows, terms, chunk, state._maximum,
+                                              current, None if previous is None else previous[1])
+            except torch.cuda.OutOfMemoryError:
+                return 0
             if workspaces is not None:
                 workspace.tensors = tensors if key is not None else ()
                 workspaces[current] = key, workspace
@@ -235,6 +243,12 @@ class _Heisenberg(Operator):
         backend = _local_energy_graph_backend(state) if replay else None
         net, local_inference = backend if backend is not None else (None, None)
         replay = backend is not None
+        gather = None
+        if (replay and spins.dtype == torch.int8 and spins.shape[1] <= 256
+                and getattr(net, "config", {}).get("ressum_symmetry") in ("a1", "both")):
+            from ..utils._exchange_cuda import gather_exchanged_spins
+
+            gather = gather_exchanged_spins
         ordinary = (spins.is_cuda and state.nsymm == 1 and type(state) is Variational
                     and not torch.are_deterministic_algorithms_enabled())
         tune = (self._tune_local_energy and (ordinary or net is not None)
@@ -257,10 +271,12 @@ class _Heisenberg(Operator):
             has_exchange = True
 
             def accumulate(configs, out, src, term, indices):
-                connected = configs[src]
-                idx = indices[:src.numel()]
-                connected[idx, left[term]] *= -1
-                connected[idx, right[term]] *= -1
+                connected = None if gather is None else gather(configs, src, bonds, term)
+                if connected is None:
+                    connected = configs[src]
+                    idx = indices[:src.numel()]
+                    connected[idx, left[term]] *= -1
+                    connected[idx, right[term]] *= -1
                 bypass_forward_cap = forward_batch is not None and chunk * state.nsymm > forward_batch
                 if fixed is not None or (tune and (replay or bypass_forward_cap)):
                     psi_connected = (state._inference(connected) if local_inference is None
@@ -286,7 +302,7 @@ class _Heisenberg(Operator):
             if replay and rows.numel() >= 32 * chunk:
                 start = _replay_exchange(accumulate, configs, rows, terms, chunk, out, state, (bonds, exchange),
                                          workspaces=self._local_energy_workspaces, net=net)
-                self._local_energy_graph_used = True
+                self._local_energy_graph_used |= start > 0
             for offset in range(start, rows.numel(), chunk):
                 accumulate(configs, out, rows[offset:offset + chunk], terms[offset:offset + chunk], start_indices)
         if has_exchange and max_parallel is not None:

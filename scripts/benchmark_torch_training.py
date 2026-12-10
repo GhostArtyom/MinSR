@@ -10,12 +10,14 @@ from time import perf_counter
 
 def main():
     from examples_torch import workflows
-    from examples_torch.run_pipeline import Config, ROOT, add_common_options, add_sampling_options
+    from examples_torch.run_pipeline import Config, ROOT, add_common_options, add_gram_options, add_sampling_options
     import quantax_torch as qtx
     import torch
 
     parser = argparse.ArgumentParser(description=__doc__)
-    add_common_options(parser, Config(output_dir=ROOT / "runs" / "benchmarks"))
+    defaults = Config(output_dir=ROOT / "runs" / "benchmarks", ozaki_cublas=None)
+    add_common_options(parser, defaults)
+    add_gram_options(parser, defaults)
     add_sampling_options(parser)
     parser.add_argument("--symmetric", action="store_true")
     parser.add_argument("--matrix", action="store_true", help="Compare batch combinations for all three CUDA stages.")
@@ -27,7 +29,10 @@ def main():
     parser.add_argument("--param-file", type=Path)
     parser.add_argument("--steps", type=int, default=5, help="Measured training steps (after warmup).")
     parser.add_argument("--warmup", type=int, default=2, help="Training steps excluded from the medians.")
+    parser.add_argument("--energy-spike-guard", action="store_true",
+                        help="Use the same MinSR energy residual handling as the training workflow.")
     args = vars(parser.parse_args())
+    energy_spike_guard = args.pop("energy_spike_guard")
     symmetric, matrix, separable, save_tuning, reweight, param_file, steps, warmup, thermal, sweep = (
         args.pop(k) for k in ("symmetric", "matrix", "separable", "save_tuning", "reweight", "param_file", "steps",
                               "warmup", "thermal_steps", "sweep_steps")
@@ -36,6 +41,8 @@ def main():
         parser.error("--steps and --warmup must be positive")
     config = Config(**args)
     if matrix:
+        if config.ozaki_cublas is not None or energy_spike_guard:
+            parser.error("--ozaki-cublas and --energy-spike-guard apply only to an individual training benchmark")
         if reweight is not None:
             parser.error("--reweight applies only to an individual training benchmark")
         if (torch.device(config.device).type != "cuda" or torch.version.cuda is None
@@ -70,7 +77,9 @@ def main():
 
     reweight = 1.0 if reweight is None else reweight
     setup, sampler = timed(workflows._sampler, config, state, reweight, thermal, sweep, None)
-    opt = qtx.optimizer.MinSR(state, hamiltonian, jacobian_batch=config.jacobian_batch)
+    opt = qtx.optimizer.MinSR(state, hamiltonian, jacobian_batch=config.jacobian_batch,
+                              ozaki_cublas=config.ozaki_cublas, tune_cuda_backends=config.ozaki_cublas is None,
+                              energy_spike_guard=energy_spike_guard)
     get_ebar = opt.get_Ebar
     eloc_seconds = 0.0
 
@@ -82,6 +91,9 @@ def main():
     opt.get_Ebar = timed_ebar
     print(json.dumps(dict(config=asdict(config), symmetric=symmetric, checkpoint=param_file, reweight=reweight,
                           thermal=thermal, sweep=sweep, setup_seconds=setup, torch=torch.__version__,
+                          energy_spike_guard=energy_spike_guard,
+                          parameters=state.nparams, outer_orbit=state.nsymm, forward_batch=state.forward_batch,
+                          internal_directions=getattr(state.ansatz[0], "direction_count", 1),
                           device=torch.cuda.get_device_name(state.device) if state.device.type == "cuda" else "cpu"),
                      default=str), flush=True)
     rows = []
@@ -106,6 +118,11 @@ def main():
             local_batch = hamiltonian._local_energy_batch
             row["local_energy_forward_batch"] = None if local_batch is None else local_batch * state.nsymm
             row["derivative_cache"] = opt._last_cache_plan
+            row["gram_dtype"] = str(opt._gram_dtype)
+            row["gram_blocks"] = [
+                {"index": block, "columns": width, "backend": backend}
+                for block, width, backend in opt._gram_block_backends
+            ]
             memory_rows.append(memory)
         if i >= warmup:
             rows.append(row)

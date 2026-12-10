@@ -47,9 +47,10 @@ def _json_number(value):
 @torch.no_grad()
 def replay(snapshot, device=None):
     stage = snapshot["stage"]
-    config = Config(**snapshot["config"])
+    config = Config(**({"ozaki_cublas": None, "ressum_symmetry_version": 1} | snapshot["config"]))
     if device is not None:
-        config = replace(config, device=device)
+        ozaki_cublas = config.ozaki_cublas if torch.device(device).type == "cuda" else None
+        config = replace(config, device=device, ozaki_cublas=ozaki_cublas)
     symmetric = stage != "train"
     hamiltonian, state = _system(config, symmetric)
     for net, weights in zip(state.ansatz, snapshot["state_dicts_before_update"], strict=True):
@@ -102,7 +103,8 @@ def replay(snapshot, device=None):
     optimizer = qtx.optimizer.MinSR(state, hamiltonian, solver=solve,
                                    jacobian_batch=snapshot["jacobian_batch"],
                                    local_energy_observer=observe,
-                                   energy_spike_guard=snapshot.get("energy_spike_guard", False))
+                                   energy_spike_guard=snapshot.get("energy_spike_guard", False),
+                                   ozaki_cublas=config.ozaki_cublas)
     try:
         update = optimizer.get_step(samples) * config.step_size
     except (FloatingPointError, RuntimeError) as error:

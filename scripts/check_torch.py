@@ -107,6 +107,66 @@ def check(reference):
     assert "quspin" not in sys.modules
     print("CPU MinSR, exchange sampling and local energies passed without QuSpin.")
     check_gram_precision("cpu")
+    check_builtin_ressum_symmetry("cpu")
+
+
+def check_builtin_ressum_symmetry(device):
+    import torch
+    import quantax_torch as qtx
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+
+    spins = torch.as_tensor(configurations(), device=device)
+    translated = spins.reshape(-1, 4, 4).roll((1, -1), dims=(-2, -1)).flatten(1)
+    for mode, orbit in (("external", 16), ("spin", 8), ("a1", 2), ("both", 1)):
+        config = Config(L=4, depth=4, channels=4, device=device, max_parallel=128,
+                        projected_forward_batch=128, local_energy_forward_batch=2 * orbit,
+                        ressum_symmetry=mode)
+        hamiltonian, state = _system(config, True)
+        assert state.nsymm == orbit
+        net = state.ansatz[0]
+        c4v = qtx.symmetry.C4v()
+        point_group = c4v.get_symm_spins(spins)
+        full_sector = qtx.symmetry.TotalSz() + qtx.symmetry.SpinInverse() + c4v
+        reference = qtx.state.Variational(net, symm=full_sector, max_parallel=128, device=device)
+        generic = qtx.operator.Operator(hamiltonian.op_list)
+        with torch.no_grad():
+            raw = net(spins)
+            tol = dict(rtol=2e-5, atol=2e-7)
+            torch.testing.assert_close(net(translated), raw, **tol)
+            if mode in ("spin", "both"):
+                torch.testing.assert_close(net(-spins), raw, **tol)
+            if mode in ("a1", "both"):
+                images = net(point_group.flatten(0, 1)).reshape(point_group.shape[:-1])
+                torch.testing.assert_close(images, raw[:, None].expand_as(images), **tol)
+            psi = state(spins)
+            torch.testing.assert_close(psi, reference(spins), **tol)
+            expected = generic.Oloc(reference, spins)
+            energy = hamiltonian.Oloc(state, spins)
+            torch.testing.assert_close(energy, expected, rtol=3e-5, atol=2e-5)
+            if state.inference_fn is not None:
+                assert hamiltonian._local_energy_graph_used
+        jacobian = state.jacobian(spins, chunk_size=2)
+        expected_jacobian = reference.jacobian(spins, chunk_size=2)
+        torch.testing.assert_close(jacobian, expected_jacobian, rtol=4e-5, atol=3e-6)
+        samples = qtx.sampler.Samples(spins, psi, reweight=1.0)
+        optimizer = qtx.optimizer.MinSR(state, hamiltonian, jacobian_batch=2)
+        blocks = sorted(optimizer.jacobian_blocks(spins))
+        torch.testing.assert_close(torch.cat([block for _, block in blocks], dim=1), jacobian,
+                                   rtol=4e-5, atol=3e-6)
+        if mode == "a1":
+            original = qtx.nn.ResSum(config.depth, config.channels, config.kernel_size, use_sinh=config.use_sinh,
+                                     device=device)
+            original.load_state_dict(net.state_dict())
+            projected = qtx.state.Variational(original, symm=full_sector, max_parallel=128, device=device)
+            torch.testing.assert_close(state(spins), projected(spins), **tol)
+        update = optimizer.get_step(samples)
+        assert update.isfinite().all()
+        state.update(1e-3 * update)
+        torch.testing.assert_close(state(spins), reference(spins), **tol)
+        torch.testing.assert_close(hamiltonian.Oloc(state, spins), generic.Oloc(reference, spins),
+                                   rtol=3e-5, atol=2e-5)
+    print(f"ResNet built-in symmetries, local energies, Jacobians and updates passed on {device}.")
 
 
 def check_energy_centering(state, hamiltonian, samples):
@@ -351,6 +411,42 @@ def _check_exchange_sweep(eager, captured, *, rtol=1e-10, atol=1e-13):
     return actual
 
 
+def check_builtin_resnet_replay():
+    import torch
+    import quantax_torch as qtx
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+
+    for mode in ("a1", "both"):
+        for symmetric in (False, True):
+            config = Config(L=4, depth=4, channels=16, ressum_symmetry=mode,
+                            max_parallel=256, projected_forward_batch=64, local_energy_forward_batch=64)
+            hamiltonian, state = _system(config, symmetric)
+            if state.inference_fn is None:
+                continue
+            generator = torch.Generator(device=state.device).manual_seed(123)
+            spins = qtx.utils.rand_spins(768, 0, device=state.device, generator=generator)
+            if not symmetric:
+                # The ordinary inference batch is capped by max_parallel.
+                assert state.forward_batch == 256
+            eager, replay = _exchange_pair(state, spins, compact=True, reweight=2.0 if symmetric else 1.0)
+            samples = _check_exchange_sweep(eager, replay, rtol=0, atol=0)
+            assert replay._forward_replay is not None and replay._forward_replay.graph is not None
+            with torch.no_grad():
+                hamiltonian.local_energy_graph = False
+                expected = hamiltonian.Oloc(state, samples)
+                hamiltonian.local_energy_graph = True
+                actual = hamiltonian.Oloc(state, samples)
+                assert hamiltonian._local_energy_graph_used
+                torch.testing.assert_close(actual, expected, rtol=3e-5, atol=2e-5)
+            graph = replay._forward_replay.graph
+            update = torch.linspace(-1e-4, 1e-4, state.nparams + 1, device=state.device, dtype=state.dtype)
+            state.update(update, rescale=False)
+            _check_exchange_sweep(eager, replay, rtol=0, atol=0)
+            assert replay._forward_replay.graph is graph
+    print("Built-in ResNet replay preserves exchange samples and agrees on local energies.")
+
+
 def check_cuda_fast_paths():
     import torch
     import quantax_torch as qtx
@@ -358,6 +454,8 @@ def check_cuda_fast_paths():
     from examples_torch.workflows import _periodic_forward_issue, _system
 
     device = torch.device("cuda")
+    check_builtin_ressum_symmetry("cuda")
+    check_builtin_resnet_replay()
     config = Config(L=4, depth=4, channels=19, kernel_size=2, max_parallel=64)
     hamiltonian, state = _system(config, False)
     # Even padding, the broadcast skip in the first block and a frozen weight.
@@ -893,6 +991,7 @@ def check_derivative_cache():
     from examples_torch.run_pipeline import Config
     from examples_torch.workflows import _system
     from quantax_torch.optimizer import minsr
+    from quantax_torch.optimizer._device_jacobian import DeviceJacobianPlan, plan_device_jacobian
 
     hamiltonian, state = _system(Config(L=4, depth=6, channels=19), True)
     spins = torch.as_tensor(configurations(), device=state.device)
@@ -948,6 +1047,24 @@ def check_derivative_cache():
             torch.testing.assert_close(actual, batched_reference, rtol=1e-11, atol=1e-11)
         get_Tmat = opt.get_Tmat
 
+        with patch.object(minsr, "_cuda_memory", return_value=(2**30, 8 * 2**30)):
+            opt.plan_jacobian_cache(samples)
+        assert opt._planned_cache.cache == "normalized"
+
+        def fail_with_planned_cache(batch, **kwargs):
+            assert batch is samples
+            if opt._planned_cache.cache == "normalized":
+                raise torch.cuda.OutOfMemoryError("Simulated allocation failure with a planned GPU cache")
+            assert opt._planned_cache.cache == "host"
+            return get_Tmat(batch, **kwargs)
+
+        with patch.object(opt, "get_Tmat", side_effect=fail_with_planned_cache) as attempts:
+            torch.testing.assert_close(opt.get_step(samples), batched_reference, rtol=1e-11, atol=1e-11)
+            assert attempts.call_count == 2
+            torch.testing.assert_close(opt.get_step(samples), batched_reference, rtol=1e-11, atol=1e-11)
+            assert attempts.call_count == 3
+        opt._planned_cache = None
+
         def fail_with_expanded_cache(*args, **kwargs):
             if opt._cache_limit is None:
                 assert opt._last_cache_plan == ("native", None)
@@ -962,6 +1079,33 @@ def check_derivative_cache():
             assert opt.jacobian_batch == 3 and opt._last_cache_plan == (None, None)
             torch.testing.assert_close(actual, batched_reference, rtol=1e-11, atol=1e-11)
     print("Normalized, native, partial and host caches agree with a two-pass weighted MinSR update.")
+
+    # The all-sample buffer can stop in the middle of a convolution's
+    # gradient and at a short tail, while keeping the host Gram tile order.
+    widths = tuple(sum(p.numel() for p in group.parameters() if p.requires_grad)
+                   for group in opt._layers[0][1])
+    columns = 1009
+    sliced = DeviceJacobianPlan(batch=3, widths=widths, columns=columns, raw_columns=2 * columns,
+                                saved_inputs=(0, len(widths) - 1))
+    assert sliced.sliced
+    with patch.object(minsr, "_HOST_JACOBIAN_BLOCK_BYTES", len(spins) * 8 * columns):
+        rhs = opt.get_Ebar(samples)
+        opt._planned_cache = minsr._JacobianCachePlan(len(spins), "host")
+        expected = opt._step_with_retry(samples, rhs)
+        expected_gram = opt.get_Tmat(samples, _host_cache=True)
+        opt._planned_cache = minsr._JacobianCachePlan(len(spins), "device-blocked", 0, sliced)
+        actual_gram = opt.get_Tmat(samples, _device_plan=sliced)
+        actual = opt._step_with_retry(samples, rhs)
+        torch.testing.assert_close(actual_gram, expected_gram, rtol=0, atol=0)
+        torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-10)
+
+    estimate = dict(samples=10000, batch=1000, widths=(185280, 221568, 221568, 221568, 221504),
+                    columns=26843, host_columns=26843, feature_bytes=16 * 100 * 64 * 4,
+                    save_features=False)
+    assert plan_device_jacobian(**estimate, budget=20 * 2**30).raw_columns == 53686
+    assert plan_device_jacobian(**estimate, budget=19 * 2**30).raw_columns == 26843
+    assert plan_device_jacobian(**estimate, budget=16 * 2**30) is None
+    print("GPU column slicing preserves the host Gram tile order and fits the planned budget.")
 
 
 def check_cuda_gram_syrk():

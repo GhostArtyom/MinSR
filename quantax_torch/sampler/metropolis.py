@@ -155,6 +155,16 @@ class NeighborExchange(Metropolis):
         self._forward_replay_key = None
         self._bounded_replay = None
         self._bounded_replay_key = None
+        self._gather_proposal = None
+        nets = getattr(state, "ansatz", ())
+        if (self._use_cuda_graph and skip_unchanged and len(nets) == 1 and state.nsites <= 256
+                and getattr(nets[0], "config", {}).get("ressum_symmetry") in ("a1", "both")):
+            from ..nn._cuda_support import periodic_cuda_issue
+
+            if periodic_cuda_issue(state.device) is None:
+                from ..utils._exchange_cuda import gather_exchanged_spins
+
+                self._gather_proposal = gather_exchanged_spins
         super().__init__(state, nsamples, reweight, thermal_steps, sweep_steps,
                          initial_spins, generator=generator, thermal_progress=thermal_progress)
 
@@ -185,7 +195,7 @@ class NeighborExchange(Metropolis):
             return status
         old = SamplerStatus(spins[changed], status.wave_function[changed],
                             status.prob[changed], status.propose_prob[changed])
-        proposal = self._exchange(old.spins, pairs[changed])
+        proposal = self._compact_exchange(spins, pairs, changed, old.spins)
         replay = self._forward_replay
         if replay is None:
             wf = self.state(proposal)
@@ -199,6 +209,13 @@ class NeighborExchange(Metropolis):
             status.prob.index_copy(0, changed, updated.prob),
             status.propose_prob.index_copy(0, changed, updated.propose_prob),
         )
+
+    def _compact_exchange(self, spins, pairs, rows, selected_spins=None):
+        if self._gather_proposal is not None and spins.dtype == torch.int8:
+            proposal = self._gather_proposal(spins, rows, pairs)
+            if proposal is not None:
+                return proposal
+        return self._exchange(spins[rows] if selected_spins is None else selected_spins, pairs[rows])
 
     def _compact_backend(self):
         state = self.state
@@ -216,25 +233,31 @@ class NeighborExchange(Metropolis):
 
         state = self.state
         attention = sys.modules.get("quantax_torch.nn._attention_cuda")
+        periodic = sys.modules.get("quantax_torch.nn._periodic_cuda")
         hooks = torch.nn.modules.module
-        if (attention is None or type(state) is not Variational or not state._default_input
-                or not state._default_output or state.inference_fn is not attention.conv_transformer_forward
+        if (type(state) is not Variational or len(state.ansatz) != 1 or not state._default_input
+                or not state._default_output
                 or torch.is_autocast_enabled("cuda") or torch.are_deterministic_algorithms_enabled()
                 or hooks._global_forward_hooks or hooks._global_forward_pre_hooks):
             self._forward_replay = self._forward_replay_key = None
             self._bounded_replay = self._bounded_replay_key = None
             return
         net = state.ansatz[0]
-        if type(net) is not Sequential or any(
-            layer._forward_hooks or layer._forward_pre_hooks for layer in net.modules()
-        ):
+        config = getattr(net, "config", {})
+        builtin_resnet = (periodic is not None and state.inference_fn is periodic.res_sum_forward
+                          and (config.get("ressum_symmetry") in ("a1", "both")
+                               or (config.get("ressum_symmetry") == "spin"
+                                   and config.get("ressum_symmetry_version") == 2)))
+        conv_transformer = attention is not None and state.inference_fn is attention.conv_transformer_forward
+        if (not (builtin_resnet or conv_transformer) or type(net) is not Sequential
+                or any(layer._forward_hooks or layer._forward_pre_hooks for layer in net.modules())):
             self._forward_replay = self._forward_replay_key = None
             self._bounded_replay = self._bounded_replay_key = None
             return
         orbit = state.nsymm
         raw_limit = min(state.forward_batch or self.nsamples * orbit, self.nsamples * orbit)
         capacity = raw_limit // orbit * orbit
-        if orbit == 1:
+        if orbit == 1 and not builtin_resnet:
             # A little headroom above the usual number of changed proposals.
             # Counts outside this capture size go through the eager forward.
             typical = (self.nsamples + 1) // 2 + isqrt(2 * self.nsamples)
@@ -245,13 +268,13 @@ class NeighborExchange(Metropolis):
             return
         stream = torch.cuda.current_stream(state.device)
         tensors = (*net.parameters(), *net.buffers())
-        key = (id(net), stream, capacity, orbit, torch.is_inference_mode_enabled(),
+        key = (id(net), state.inference_fn, stream, capacity, orbit, torch.is_inference_mode_enabled(),
                torch.backends.cuda.matmul.fp32_precision, torch.backends.cudnn.conv.fp32_precision,
                tuple((x.data_ptr(), x.shape, x.stride(), x.dtype) for x in tensors))
         if self._forward_replay_key != key:
-            self._forward_replay = _ExchangeForwardReplay(state.inference_fn, capacity, orbit > 1)
+            # Keep the same cuDNN input shape and algorithm for every ResNet batch.
+            self._forward_replay = _ExchangeForwardReplay(state.inference_fn, capacity, builtin_resnet or orbit > 1)
             self._forward_replay_key = key
-        config = getattr(net, "config", {})
         shape = tuple(config.get(item) for item in ("depth", "channels", "kernel_size", "attention_blocks"))
         bounded_shape = (config.get("channels") == 16 or
                          (shape in ((14, 32, 3, 2), (16, 32, 3, 2))
@@ -281,7 +304,7 @@ class NeighborExchange(Metropolis):
             capacity = len(spins)
         # Keep storage addresses and launch sizes fixed. Ignore padded outputs.
         chosen = torch.nonzero_static(changed, size=capacity, fill_value=-1).flatten().clamp_min_(0)
-        proposal = self._exchange(spins[chosen], pairs[chosen])
+        proposal = self._compact_exchange(spins, pairs, chosen)
         values = []
         for offset, chunk in enumerate(proposal.split(batch)):
             (inputs,) = state._inputs(chunk)

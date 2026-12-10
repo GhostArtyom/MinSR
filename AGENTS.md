@@ -12,7 +12,9 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 
 ### Writing and Mathematics
 
+- Use ResNet for the default network in documentation and user-facing explanations. Use concise versioned labels such as `both v2` and `a1 v1` for experimental variants. Preserve the exact spelling of code identifiers, CLI options, paths, and quoted source material.
 - Keep prose paragraphs on one physical line. Leave one space after a bold label ending in punctuation.
+- Prefer table headers without units. State the units in the surrounding text, and prefer halfwidth punctuation and symbols in table headers and cells.
 - In documentation, round durations under one hour to whole minutes. For durations of at least one hour, round hours to one decimal place. Above 24 hours, also show days rounded to one decimal place in ASCII parentheses. Omit the trailing `.0` from rounded hours and days. Use seconds for per-step or per-round rates.
 - Use ASCII `/` (U+002F) for all forward slashes you write, including in Chinese prose, headings, tables, chat replies, paths, links, URLs, commands, and code. Do not use the fullwidth slash (U+FF0F). Preserve exact quotations and verbatim source text.
 - Add one space between Chinese characters and adjacent English letters or numbers, never between Chinese characters, beside Chinese punctuation, or at line boundaries. Check both boundaries of edited Markdown links using the adjacent visible characters, ignoring link markup.
@@ -32,6 +34,7 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 - Write each commit message as a single concise sentence on one line. Omit the body.
 - Keep ordinary training, symmetry training, and the final fixed-weight measurement of each formal reproduction together under `runs/<system>/`, with a separate `<timestamp>/` directory for each stage. Use this layout for both JAX and PyTorch results already archived or intended for archival. Put any pipeline console log and PID file in the first stage's run directory.
 - Use `runs/measurements/<system>/<timestamp>/` for standalone measurements, such as evaluations of published checkpoints. Set the output root explicitly for benchmarks and diagnostics, using `runs/benchmarks/` and `runs/diagnostics/`, respectively. Store reusable initial checkpoints in `runs/initial-weights/<system>/`. Use a dot-prefixed directory for temporary work, with smoke tests and scratch results under `runs/.tmp/`.
+- Name new experiment directories directly under `runs/benchmarks/` by experiment or system, without a date in the name. Use a unique suffix when needed, for example `runs/benchmarks/5060ti-gram-stage-matrix.ajtoXa/`.
 - When starting a run that writes logs, tell the user the log location as soon as it is available. For pipelines, share the console log and report each stage's log when it starts.
 - After confirming startup, let long training and measurement jobs run in the background. Check progress on request and arrange automatic follow-up when a requested deliverable depends on completion.
 - Keep `runs/` ignored by default. When asked to commit results from completed runs, force-add the final checkpoint from each selected training stage in its native format (`.eqx` for JAX, `.pt` for PyTorch), the stage log, and the PDF plots. For completed measurements, include `measurement.log`, `measurement.csv`, `summary.json`, and any PDFs. The input checkpoint belongs in its training archive.

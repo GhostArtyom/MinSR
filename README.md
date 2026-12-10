@@ -118,7 +118,7 @@ uv run --no-project scripts/uv_machine.py --environment py311-jax062 lock
 
 ### Python 3.11 / PyTorch 2.10.0
 
-From the repository root, sync the PyTorch project. It uses the official PyTorch CUDA 12.8 index for Torch. Keep `--inexact` when syncing an environment with QuSpin installed.
+From the repository root, sync the PyTorch project. The lockfile selects the official PyTorch CUDA 12.8 build and NVIDIA cuBLAS 13.11.0.59 for Ozaki `DSYRK` in CUDA ResNet training. Both are installed as Python packages. Keep `--inexact` when syncing an environment with QuSpin installed. [CUDA configuration](docs/pytorch-migration-plan.md#ozaki-所用的-cublas-版本)
 
 ```bash
 uv sync --locked --inexact
