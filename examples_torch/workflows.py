@@ -21,6 +21,9 @@ from quantax_torch.utils import (
 )
 from quantax_torch.utils.logger import thermalization_progress
 from .diagnostics import StepDiagnostics
+from .thermal_checkpoint import (
+    measurement_signature, read_thermal_checkpoint, restore_thermal_checkpoint, save_thermal_checkpoint,
+)
 
 
 NETWORKS = {
@@ -298,7 +301,7 @@ def _header(logger, config, state, steps, thermal, sweep, symmetric, reweight, c
     log_devices(logger, [state.device])
 
 
-def _sampler(config, state, reweight, thermal, sweep, thermal_progress):
+def _sampler(config, state, reweight, thermal, sweep, thermal_progress, *, initial_spins=None):
     compact = state.device.type == "cuda" and (
         config.architecture != "ressum" or config.ressum_symmetry != "external"
         or state.nsymm > 1 or _counted_exchange_forward(state) is not None
@@ -308,6 +311,7 @@ def _sampler(config, state, reweight, thermal, sweep, thermal_progress):
     )
     return qtx.sampler.NeighborExchange(
         state, config.nsamples, reweight=reweight, n_neighbor=[1, 2], thermal_steps=thermal, sweep_steps=sweep,
+        initial_spins=initial_spins,
         cuda_graph=graph,
         skip_unchanged=compact,
         thermal_progress=thermal_progress,
@@ -489,7 +493,8 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
     return run
 
 
-def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep_steps=None, diagnostics_file=None):
+def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep_steps=None, diagnostics_file=None,
+            thermal_checkpoint=None):
     if steps < 1:
         raise ValueError("steps must be positive.")
     checkpoint = _checkpoint(param_file)
@@ -505,7 +510,20 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
         if config.diagnostics:
             diagnostics = StepDiagnostics(config, state, hamiltonian, run, "measure", logger, diagnostics_file)
             expectation_options["local_energy_observer"] = diagnostics.record_energy
-        sampler = _sampler(config, state, 2.0, thermal, sweep, thermalization_progress(logger, start))
+
+        signature = measurement_signature(config, state, checkpoint, _sector(config, True), thermal, sweep)
+        thermal_file = run / "thermalized.pt"
+        source = None if thermal_checkpoint is None else Path(thermal_checkpoint).expanduser().resolve(strict=True)
+        payload = None if source is None else read_thermal_checkpoint(source, signature, state)
+        progress = thermalization_progress(logger, start)
+        sampler = _sampler(config, state, 2.0, thermal if payload is None else 0, sweep,
+                           progress if payload is None else None,
+                           initial_spins=None if payload is None else payload["spins"])
+        if payload is not None:
+            restore_thermal_checkpoint(sampler, payload)
+            logger.info(f"Thermalization restored from: {source}")
+        save_thermal_checkpoint(thermal_file, sampler, signature)
+        logger.info(f"Thermalization checkpoint: {thermal_file}")
         evaluate = partial(hamiltonian.expectation, state, return_var=True, **expectation_options)
         fields = ["step", "energy", "second_moment", "mean_energy", "mean_variance", "step_seconds", "elapsed_seconds"]
         sum_energy = 0.0
@@ -542,6 +560,7 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
         summary = {
             "system": config.system, "network_idx": preset, "network": config.network,
             "param_file": str(checkpoint), "symmetry": _sector(config, True),
+            "weights_sha256": signature["weights_sha256"],
             "nsamples": config.nsamples, "steps": steps, "max_parallel": config.max_parallel,
             "inference_batch": state.forward_batch,
             "local_energy_batch": (getattr(hamiltonian, "_local_energy_batch", None) or 0) * state.nsymm
@@ -557,6 +576,7 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
                                          (sampler._forward_replay is not None and sampler._forward_replay.graph is not None)),
             "projected_local_energy_graph": getattr(hamiltonian, "_local_energy_graph_used", False),
             "thermal_steps": thermal, "sweep_steps": sweep,
+            "thermal_checkpoint": str(thermal_file), "thermal_checkpoint_source": None if source is None else str(source),
             "energy": mean_energy, "energy_per_site": mean_energy / config.L**2, "variance": mean_variance,
             "seconds": perf_counter() - start, "seed": config.seed, "device": str(state.device),
         }

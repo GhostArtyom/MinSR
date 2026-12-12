@@ -8,7 +8,7 @@ MEASUREMENT_CONFIG = Config(output_dir=ROOT / "runs" / "measurements")
 
 
 def main(param_file=None, config=None, *, network_idx=None, steps=100,
-         thermal_steps=None, sweep_steps=None, diagnostics_file=None):
+         thermal_steps=None, sweep_steps=None, diagnostics_file=None, thermal_checkpoint=None):
     from .workflows import measure
 
     config = MEASUREMENT_CONFIG if config is None else config
@@ -22,7 +22,8 @@ def main(param_file=None, config=None, *, network_idx=None, steps=100,
         if param_file is None:
             param_file = bundled_weights
     return measure(config, steps=steps, param_file=param_file, preset=network_idx,
-                   thermal_steps=thermal_steps, sweep_steps=sweep_steps, diagnostics_file=diagnostics_file)
+                   thermal_steps=thermal_steps, sweep_steps=sweep_steps, diagnostics_file=diagnostics_file,
+                   thermal_checkpoint=thermal_checkpoint)
 
 
 if __name__ == "__main__":
@@ -32,6 +33,9 @@ if __name__ == "__main__":
     parser.add_argument("--param-file", type=Path)
     parser.add_argument("--network-idx", type=int, choices=PRESETS)
     parser.add_argument("--steps", type=int, default=100)
+    parser.add_argument("--thermal-checkpoint", type=Path,
+                        help="Restore saved thermalized chains and RNG state for the same measurement configuration.")
     args = vars(parser.parse_args())
-    controls = {key: args.pop(key) for key in ("param_file", "network_idx", "steps", "thermal_steps", "sweep_steps")}
+    controls = {key: args.pop(key) for key in ("param_file", "network_idx", "steps", "thermal_steps", "sweep_steps",
+                                              "thermal_checkpoint")}
     print(main(config=Config(**args), **controls))

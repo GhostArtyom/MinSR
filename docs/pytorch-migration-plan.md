@@ -76,6 +76,10 @@ ResNet 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 独立测量默认写入 `runs/measurements/<system>/<timestamp>/`。故障排查用 `--output-dir runs/diagnostics`，临时测试用 `--output-dir runs/.tmp/<测试名>`。
 
+### 固定权重测量的热化检查点
+
+PyTorch 固定权重测量在热化结束后保存 `thermalized.pt`，包含全部采样链状态和随机数生成器状态。使用相同权重、种子、采样和计算配置时，可在测量命令中追加 `--thermal-checkpoint <归档目录>/thermalized.pt`，从该状态开始第 1 轮测量。换种子时重新热化。[测量入口](../examples_torch/measure.py) · [检查点实现](../examples_torch/thermal_checkpoint.py)
+
 ### ResNet 内置对称性
 
 实值 ResNet 在周期方格上可用 `--ressum-symmetry` 选择下表的结构。外部轨道成员数对应对称训练和测量，每个外部成员再经过表中的内部方向数。[网络实现](../quantax_torch/nn/_symmetric_res_sum.py) · [训练与测量的对称分派](../examples_torch/workflows.py)
