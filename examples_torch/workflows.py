@@ -557,6 +557,7 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
                 writer.writerow([i, energy, second, mean_energy, mean_variance, end - step_start, end - start])
                 stream.flush()
                 log_progress(logger, mean_energy, mean_variance, i, steps, end - step_start, end - start)
+        energy_per_site = mean_energy / config.L**2
         summary = {
             "system": config.system, "network_idx": preset, "network": config.network,
             "param_file": str(checkpoint), "symmetry": _sector(config, True),
@@ -577,7 +578,8 @@ def measure(config, *, steps, param_file, preset=None, thermal_steps=None, sweep
             "projected_local_energy_graph": getattr(hamiltonian, "_local_energy_graph_used", False),
             "thermal_steps": thermal, "sweep_steps": sweep,
             "thermal_checkpoint": str(thermal_file), "thermal_checkpoint_source": None if source is None else str(source),
-            "energy": mean_energy, "energy_per_site": mean_energy / config.L**2, "variance": mean_variance,
+            "energy": mean_energy, "energy_per_site": energy_per_site,
+            "energy_per_site_spin": energy_per_site / 4, "variance": mean_variance,
             "seconds": perf_counter() - start, "seed": config.seed, "device": str(state.device),
         }
         (run / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")

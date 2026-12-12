@@ -100,13 +100,15 @@ def _measure(
                     step_end - step_start, step_end - start_time,
                 )
 
+        energy_per_site = mean_energy / (L * L)
         summary = {
             "system": system_name, "network_idx": preset,
             "network": {"depth": DEPTH, "channels": CHANNELS, "kernel_size": KERNEL_SIZE, "use_sinh": USE_SINH},
             "param_file": str(param_file.resolve()), "symmetry": "TotalSz(0) + SpinInverse() + C4v()",
             "nsamples": NSAMPLES, "steps": STEPS, "max_parallel": MAX_PARALLEL,
             "thermal_steps": THERMAL_STEPS, "sweep_steps": SWEEP_STEPS,
-            "energy": mean_energy, "energy_per_site": mean_energy / (L * L), "variance": mean_variance,
+            "energy": mean_energy, "energy_per_site": energy_per_site,
+            "energy_per_site_spin": energy_per_site / 4, "variance": mean_variance,
             "seconds": perf_counter() - start_time,
         }
         (run_dir / "summary.json").write_text(

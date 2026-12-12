@@ -174,7 +174,7 @@ $$
 \frac{\sigma^2_{\mathrm{spin}}}{N}=\frac{\sigma^2_{\mathrm{Pauli}}}{16N}.
 $$
 
-核对训练日志的 `E` 或测量摘要的 `energy` 时用 Pauli 总能量。测量摘要的 `energy_per_site` 已除以格点数，再除以 4 即得论文口径的每格点能量。[Heisenberg 实现](../quantax/operator/common_operators.py) · [测量摘要示例](../runs/j1j2_square_10x10_J1-1_J2-0.5/20261119_150209/summary.json) · [论文与复现结果](reproduction-results.md#论文结果和模型配置)
+训练日志的 `E` 和测量摘要的 `energy` 都是 Pauli 总能量。JAX 和 PyTorch 测量摘要中的 `energy_per_site` 是 Pauli 每格点能量，`energy_per_site_spin` 是论文口径的 $E/N$，等于 `energy_per_site` 除以 4。旧归档可用同一公式换算。[Heisenberg 实现](../quantax/operator/common_operators.py) · [JAX 测量摘要实现](../examples/measure.py) · [PyTorch 测量摘要实现](../examples_torch/workflows.py) · [论文与复现结果](reproduction-results.md#论文结果和模型配置)
 
 `optimizer.VarE` 是局域能量的中心二阶矩估计。`H.expectation(state, samples, return_var=True)` 的第二个返回值在当前实现中是 $\langle|E_{\mathrm{loc}}|^2\rangle$，尚未减去均值平方；[`measure.py`](../examples/measure.py) 因此在汇总后另算方差。它们都不等同于能量均值的统计误差。
 
