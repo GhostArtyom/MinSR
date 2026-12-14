@@ -8,6 +8,7 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 
 - Search with `rg`/`rg --files`; make manual edits with `apply_patch`, not Python replacement scripts.
 - Keep changes scoped, preserve unrelated user edits, run appropriate checks, and review the final diff.
+- In chat, link to an existing file using its absolute local path in a Markdown link so Paseo and Codex can preview it. Resolve the current checkout path, not a hardcoded machine path. For a directory, link to a useful file or create a small Markdown index in the run directory. Keep links inside repository documentation relative.
 - Use f-strings for Python log messages that interpolate values. Use plain strings for literal messages.
 
 ### Writing and Mathematics
@@ -36,7 +37,7 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 - Use `runs/measurements/<system>/<timestamp>/` for standalone measurements, such as evaluations of published checkpoints. Set the output root explicitly for benchmarks and diagnostics, using `runs/benchmarks/` and `runs/diagnostics/`, respectively. Store reusable initial checkpoints in `runs/initial-weights/<system>/`. Use a dot-prefixed directory for temporary work, with smoke tests and scratch results under `runs/.tmp/`.
 - Name new experiment directories directly under `runs/benchmarks/` by experiment or system, without a date in the name. Use a unique suffix when needed, for example `runs/benchmarks/5060ti-gram-stage-matrix.ajtoXa/`.
 - When starting a run that writes logs, tell the user the log location as soon as it is available. For pipelines, share the console log and report each stage's log when it starts.
-- After confirming startup, let long training and measurement jobs run in the background. Check progress on request and arrange automatic follow-up when a requested deliverable depends on completion.
+- For long training, measurement, or benchmark queues, follow the project skill [long-running-experiments](.agents/skills/long-running-experiments/SKILL.md). Verify startup, then leave jobs in the background. When authorized, use a read-only GPT-6.2-Sol low monitor every 30 or 60 minutes; only alert on exceptions or completion. Pause the main Goal after healthy startup and resume on confirmed problems only with explicit user authorization for those transitions. Without Paseo or heartbeat support, skip unavailable orchestration, provide manual status checks, and never promise automatic follow-up.
 - Keep `runs/` ignored by default. When asked to commit results from completed runs, force-add the final checkpoint from each selected training stage in its native format (`.eqx` for JAX, `.pt` for PyTorch), the stage log, and the PDF plots. For completed measurements, include `measurement.log`, `measurement.csv`, `summary.json`, and any PDFs. The input checkpoint belongs in its training archive.
 - Leave launcher logs, PID files, intermediate checkpoints, other CSV/JSON outputs, and smoke or benchmark runs untracked. Add files by explicit path, not the entire run directory.
 

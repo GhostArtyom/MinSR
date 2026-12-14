@@ -124,6 +124,10 @@ def _uses_builtin_a1(config):
             or config.ressum_symmetry in ("a1", "both"))
 
 
+def _uses_builtin_spin(config):
+    return config.ressum_symmetry in ("spin", "both") or config.transformer_input == "diamond"
+
+
 def _system(config, symmetric, checkpoint=None, *, local_energy_default=None, resume_step=0):
     device = torch.device(config.device)
     constructor = NETWORKS[config.architecture]
@@ -138,7 +142,7 @@ def _system(config, symmetric, checkpoint=None, *, local_energy_default=None, re
     inference = _cuda_inference(config, device, symmetric)
     symm = qtx.symmetry.TotalSz()
     if symmetric:
-        if config.ressum_symmetry not in ("spin", "both"):
+        if not _uses_builtin_spin(config):
             symm += qtx.symmetry.SpinInverse()
         if not _uses_builtin_a1(config):
             symm += qtx.symmetry.C4v()
@@ -240,7 +244,7 @@ def _checkpoint(path):
 
 def _sector(config, symmetric):
     sector = "TotalSz(0)"
-    if config.ressum_symmetry in ("spin", "both"):
+    if _uses_builtin_spin(config):
         sector += " + SpinInverse(even, built-in)"
     elif symmetric:
         sector += " + SpinInverse()"

@@ -312,12 +312,32 @@ def check_transformer_variants():
         grid = spins.reshape(-1, length, length)
         _, baseline = _system(config, False)
         for tokenization, attention in (("neighbors", "standard"), ("neighbors", "factored"),
-                                         ("patch", "standard"), ("patch", "factored")):
-            options = replace(config, transformer_input=tokenization, transformer_attention=attention)
+                                         ("patch", "standard"), ("patch", "factored"), ("orbit", "standard"),
+                                         ("diamond", "standard")):
+            diamond = tokenization == "diamond"
+            options = replace(config, transformer_input=tokenization, transformer_attention=attention,
+                              transformer_pool=diamond)
             hamiltonian, state = _system(options, False)
             net = state.ansatz[0]
             assert net.config == options.network
             amplitudes = state(spins)
+            if tokenization == "orbit":
+                assert net[0].vocab_size == 102
+                assert state.nparams == baseline.nparams + 100 * channels
+                assert torch.all(net[0](spins) != net[0](-spins))
+                # Two up spins at right angles vs. opposite on the same shell.
+                patterns = -torch.ones(2, length**2, dtype=spins.dtype)
+                patterns[:, 1] = 1
+                patterns[0, length] = patterns[1, length - 1] = 1
+                ids = net[0](patterns)
+                assert ids[0, 0] != ids[1, 0]
+            if diamond:
+                assert net[0].vocab_size == 618
+                torch.testing.assert_close(net[0](spins), net[0](-spins))
+                with torch.no_grad():
+                    pooled = net[:2 + depth](spins).sum(-2) / (5 * length * depth**0.5)
+                    expected = net[-2](pooled).mean(-1)
+                torch.testing.assert_close(amplitudes, expected, rtol=1e-5, atol=2e-6)
             if tokenization == "neighbors" and attention == "standard":
                 assert state.nparams == baseline.nparams + 3 * channels
                 torch.testing.assert_close(amplitudes, baseline(spins), rtol=0, atol=0)
@@ -346,7 +366,7 @@ def check_transformer_variants():
                 state.save(checkpoint, metadata={"network": options.network, "L": length})
                 hamiltonian, projected = _system(options, True, checkpoint)
             wf = projected(spins)
-            assert projected.nsymm == 2
+            assert projected.nsymm == (1 if diamond else 2)
             torch.testing.assert_close(projected(-spins), wf, rtol=1e-6, atol=1e-7)
             samples = qtx.sampler.Samples(spins, wf, reweight=1.0)
             optimizer = qtx.optimizer.MinSR(projected, hamiltonian, jacobian_batch=2)
@@ -590,11 +610,16 @@ def check_cuda_transformer_inference():
     positions = np.random.default_rng(42).random((16, 100)).argsort(axis=1)
     spins = torch.as_tensor(1 - 2 * (positions < 50), device="cuda", dtype=torch.int8)
     for model in (Config(architecture="transformer"), narrow, odd_heads, wide_heads,
+                  Config(architecture="transformer", transformer_input="orbit", depth=3, transformer_ffn_width=96),
+                  Config(architecture="transformer", transformer_input="diamond", transformer_pool=True,
+                         depth=1, attention_heads=2, transformer_ffn_width=160),
                   Config(architecture="conv-transformer")):
         architecture = model.architecture
         config = replace(model, nsamples=len(spins), max_parallel=128, jacobian_batch=4)
         for symmetric in (False, True):
-            stage_config = config if symmetric else replace(config, max_parallel=64)
+            # Replay needs 32 full batches. Spin-even tokens have just one
+            # orbit member even in the projected stage, unlike site tokens.
+            stage_config = replace(config, local_energy_forward_batch=64) if symmetric else replace(config, max_parallel=64)
             hamiltonian, state = _system(stage_config, symmetric)
             inference = state.inference_fn
             assert inference is not None

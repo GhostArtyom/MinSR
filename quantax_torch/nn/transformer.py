@@ -10,7 +10,7 @@ from ..global_defs import get_generator, get_lattice, get_params_dtype, is_defau
 from ..sites import Grid
 
 
-TRANSFORMER_INPUTS = ("site", "neighbors", "patch")
+TRANSFORMER_INPUTS = ("site", "neighbors", "patch", "orbit", "diamond")
 TRANSFORMER_ATTENTION = ("standard", "factored")
 
 
@@ -139,6 +139,40 @@ class _NeighborFeatures(NoGradLayer):
                             (up * down + left * right) * 0.5), dim=-1)
 
 
+class _OrbitTokens(NoGradLayer):
+    """Local spin patterns modulo C4v, optionally also modulo spin inversion."""
+
+    def __init__(self, extent, *, diamond=False):
+        super().__init__()
+        radius = 2 if diamond else 1
+        axis = torch.arange(-radius, radius + 1)
+        dr, dc = torch.meshgrid(axis, axis, indexing="ij")
+        mask = dr.abs() + dc.abs() <= 2
+        sites = torch.arange(extent**2)
+        row = (sites[:, None] // extent + dr[mask]) % extent
+        col = (sites[:, None] % extent + dc[mask]) % extent
+        self.register_buffer("indices", row * extent + col, persistent=False)
+
+        # Choose the smallest of eight binary encodings once, not per sample.
+        bits = 1 << torch.arange(row.shape[1])
+        codes = torch.arange(1 << len(bits))
+        grid = torch.zeros_like(dr)
+        grid[mask] = bits
+        images = torch.stack([g.rot90(k)[mask] for g in (grid, grid.flip(0)) for k in range(4)])
+        if diamond:
+            # Complement all bits if the center is down: only relative spins remain.
+            codes = torch.where((codes & bits[len(bits) // 2]) == 0, len(codes) - 1 - codes, codes)
+        canonical = (((codes[:, None] & bits) != 0)[:, None] * images).sum(-1).amin(1)
+        classes, lookup = canonical.unique(sorted=True, return_inverse=True)
+        self.vocab_size = len(classes)
+        self.register_buffer("lookup", lookup, persistent=False)
+        self.register_buffer("bits", bits.to(torch.int32), persistent=False)
+
+    def forward(self, spins):
+        code = ((spins[..., self.indices] > 0) * self.bits).sum(-1, dtype=torch.int32)
+        return self.lookup[code]
+
+
 class _PatchFeatures(NoGradLayer):
     def __init__(self, extent):
         super().__init__()
@@ -191,8 +225,8 @@ def ConvTransformer(depth, channels, kernel_size, use_sinh=True, *, attention_he
 
 def Transformer(depth=4, channels=32, use_sinh=True, *, attention_heads=4, built_in_a1=True,
                 transformer_input="site", transformer_attention="standard", transformer_ffn_width=None,
-                generator=None):
-    """A periodic Transformer wave function with site or plaquette features."""
+                transformer_pool=False, generator=None):
+    """A periodic Transformer wave function with site, pattern or plaquette tokens."""
     extent = _square_extent("Transformer", channels, attention_heads)
     if depth < 1 or channels < 2:
         raise ValueError("Transformer requires positive depth and at least two channels.")
@@ -203,7 +237,13 @@ def Transformer(depth=4, channels=32, use_sinh=True, *, attention_heads=4, built
     if transformer_ffn_width is not None and transformer_ffn_width < 1:
         raise ValueError("Transformer FFN width must be positive.")
     token_extent = extent
-    if transformer_input == "patch":
+    if transformer_input in ("orbit", "diamond"):
+        tokens = _OrbitTokens(extent, diamond=transformer_input == "diamond")
+        weight = torch.empty(tokens.vocab_size, channels, dtype=get_params_dtype())
+        nn.init.normal_(weight, generator=get_generator(weight.device) if generator is None else generator)
+        layers = [tokens, nn.Embedding.from_pretrained(weight, freeze=False)]
+        readout = Lambda(lambda tokens: tokens.mean(dim=(-2, -1)))
+    elif transformer_input == "patch":
         if extent % 2:
             raise ValueError("2 × 2 Transformer patches require an even lattice extent.")
         token_extent = extent // 2
@@ -225,8 +265,15 @@ def Transformer(depth=4, channels=32, use_sinh=True, *, attention_heads=4, built
                                   ffn_width=transformer_ffn_width, generator=generator)
         for _ in range(depth)
     )
+    scale = 1 / math.sqrt(depth)
+    if transformer_pool:
+        # Sum over sites before the nonlinearity, retaining the patch-origin axis.
+        layers.append(Lambda(lambda x: x.sum(dim=-2, keepdim=True)))
+        # The pooled channels have a coherent offset. Temper it to avoid
+        # random sign changes and a few dominant samples at initialization.
+        scale /= 5 * token_extent
     layers.extend([
-        Scale(1 / math.sqrt(depth)),
+        Scale(scale),
         SinhShift() if use_sinh else Exp(),
         readout,
     ])
@@ -241,4 +288,6 @@ def Transformer(depth=4, channels=32, use_sinh=True, *, attention_heads=4, built
         net.config["transformer_attention"] = transformer_attention
     if transformer_ffn_width is not None:
         net.config["transformer_ffn_width"] = transformer_ffn_width
+    if transformer_pool:
+        net.config["transformer_pool"] = True
     return net

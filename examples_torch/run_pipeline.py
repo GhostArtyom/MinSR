@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FROM_CHECKPOINT = None  # Set to a training checkpoint to skip the first stage.
 ARCHITECTURES = ("ressum", "conv-transformer", "transformer")
 RES_SUM_SYMMETRIES = ("external", "spin", "a1", "both")
-TRANSFORMER_INPUTS = ("site", "neighbors", "patch")
+TRANSFORMER_INPUTS = ("site", "neighbors", "patch", "orbit", "diamond")
 TRANSFORMER_ATTENTION = ("standard", "factored")
 # Keep lattice and network settings shared. A stage can override nsamples or
 # max_parallel, or set thermal_steps and sweep_steps instead of the defaults.
@@ -60,6 +60,7 @@ class Config:
     transformer_input: str = "site"
     transformer_attention: str = "standard"
     transformer_ffn_width: int | None = None
+    transformer_pool: bool = False
 
     def __post_init__(self):
         if self.architecture not in ARCHITECTURES:
@@ -98,8 +99,9 @@ class Config:
             raise ValueError("Disabling built_in_a1 is only available for Transformer.")
         if self.transformer_input not in TRANSFORMER_INPUTS or self.transformer_attention not in TRANSFORMER_ATTENTION:
             raise ValueError("Unknown Transformer input or attention type.")
-        if not pure_transformer and (self.transformer_input != "site" or self.transformer_attention != "standard"):
-            raise ValueError("Custom Transformer input and attention require --architecture transformer.")
+        if not pure_transformer and (self.transformer_input != "site" or self.transformer_attention != "standard"
+                                     or self.transformer_pool):
+            raise ValueError("Custom Transformer input, attention and pooling require --architecture transformer.")
         if self.transformer_ffn_width is not None:
             if not pure_transformer:
                 raise ValueError("--transformer-ffn-width requires --architecture transformer.")
@@ -148,6 +150,8 @@ class Config:
                 options["transformer_attention"] = self.transformer_attention
             if self.transformer_ffn_width is not None:
                 options["transformer_ffn_width"] = self.transformer_ffn_width
+            if self.transformer_pool:
+                options["transformer_pool"] = True
         if self.architecture != "ressum":
             options.update(architecture=self.architecture, attention_heads=self.attention_heads)
         if self.architecture == "conv-transformer" and self.attention_blocks != 1:
@@ -201,7 +205,9 @@ def add_common_options(parser, defaults=Config()):
     parser.add_argument("--built-in-a1", action=argparse.BooleanOptionalAction, default=defaults.built_in_a1,
                         help="Share Transformer biases across C4v. Disable to project in symmetry training and measurement.")
     parser.add_argument("--transformer-input", choices=TRANSFORMER_INPUTS, default=defaults.transformer_input,
-                        help="Use site spins, site and neighbor features, or 2 × 2 plaquette features.")
+                        help="Use spins, neighbors, plaquettes, 3 × 3 patterns or spin-even 13-site diamonds.")
+    parser.add_argument("--transformer-pool", action=argparse.BooleanOptionalAction, default=defaults.transformer_pool,
+                        help="Pool spatial tokens before applying the amplitude nonlinearity.")
     parser.add_argument("--transformer-attention", choices=TRANSFORMER_ATTENTION, default=defaults.transformer_attention,
                         help="Use standard attention or learned displacement weights shared across configurations.")
     parser.add_argument("--transformer-ffn-width", type=int, default=defaults.transformer_ffn_width,

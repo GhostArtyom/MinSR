@@ -12,7 +12,31 @@ from ._cuda_support import cuda_capability
 from ._periodic_cuda import _finish_res_sum, _run_blocks
 from .modules import Linear, Sequential
 from .sum_nets import ResBlock
-from .transformer import _ConvTransformerBlock, _PeriodicTransformerBlock, _fused_attention_shape
+from .transformer import _ConvTransformerBlock, _OrbitTokens, _PeriodicTransformerBlock, _fused_attention_shape
+
+
+@triton.jit
+def _encode_patterns(SPINS, INDICES, LOOKUP, OUT, count, N: tl.constexpr, BITS: tl.constexpr, TILE: tl.constexpr):
+    pos = tl.program_id(0) * TILE + tl.arange(0, TILE)
+    site = pos % N
+    code = tl.full((TILE,), 0, tl.int32)
+    for bit in tl.static_range(BITS):
+        neighbor = tl.load(INDICES + site * BITS + bit)
+        spin = tl.load(SPINS + pos - site + neighbor, pos < count, 0)
+        code += tl.where(spin > 0, 1 << bit, 0)
+    tl.store(OUT + pos, tl.load(LOOKUP + code), pos < count)
+
+
+def _pattern_ids(layer, spins):
+    # Avoid materializing the [batch, sites, neighbors] gathers during inference.
+    sites, bits = layer.indices.shape
+    if not spins.is_contiguous() or spins.shape[-1] != sites or not spins.numel():
+        return layer(spins)
+    ids = torch.empty_like(spins, dtype=torch.long)
+    _encode_patterns[(triton.cdiv(spins.numel(), 256),)](
+        spins, layer.indices, layer.lookup, ids, spins.numel(), sites, bits, 256,
+    )
+    return ids
 
 
 @triton.jit
@@ -351,7 +375,9 @@ def _infer(net, spins, *, periodic, exact=False):
 
     def run(layers, x):
         for layer in layers:
-            if type(layer) in (_PeriodicTransformerBlock, _ConvTransformerBlock):
+            if type(layer) is _OrbitTokens:
+                x = _pattern_ids(layer, x)
+            elif type(layer) in (_PeriodicTransformerBlock, _ConvTransformerBlock):
                 if exact:
                     x = layer(x, attention_fn=_exact_attention)
                 else:

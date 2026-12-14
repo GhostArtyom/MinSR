@@ -1,0 +1,4 @@
+interface:
+  display_name: "Long-running MinSR Experiments"
+  short_description: "Run and monitor MinSR jobs with or without Paseo"
+  default_prompt: "Use $long-running-experiments to plan, monitor and verify this MinSR queue."
