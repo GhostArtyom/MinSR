@@ -22,6 +22,7 @@ Related links:
 - Tutorials for Quantax
 - Examples to train networks and measure the variational energy
 - Network parameters on the $10 \times 10$ square lattice at $J_2 / J_1 = 0.5$
+- [Ground-state energy bounds for quantum many-body systems: SDP and MinSR](docs/sdp-ground-state.md) · [Running the calculations](sdp/README.md)
 
 ## Installation
 
@@ -123,6 +124,8 @@ From the repository root, sync the PyTorch project. The lockfile selects the off
 ```bash
 uv sync --locked --inexact
 ```
+
+For the optional [SDP workflow](sdp/README.md), use `uv sync --locked --inexact --extra sdp` instead. Run `.venv/bin/python -m sdp.run_julia setup` for the [default MOSEK 11 environment](sdp/julia/Manifest.toml) or `.venv/bin/python -m sdp.run_julia --mosek10 setup` for [MOSEK 10 compatibility](sdp/julia/mosek10/Manifest.toml). Python packages are locked in [uv.lock](uv.lock).
 
 For exact diagonalization and other QuSpin-backed features, build the Python 3.11 wheel on the target machine and install it separately.
 

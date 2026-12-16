@@ -1,0 +1,173 @@
+# Check the reduced cones against the full Pauli matrix without invoking a solver.
+using LinearAlgebra, QMBCertify, Random, Test
+
+include("fourier.jl")
+using .Fourier: Word, orbits, products, coefficients
+
+function direct_matrix(words, L, ids, moments)
+    matrix = zeros(ComplexF64, length(words), length(words))
+    for j in eachindex(words), i in 1:j
+        word, sign = QMBCertify.reduce!([words[i]; words[j]]; L=L, lattice="square")
+        if !iszero(sign)
+            matrix[i,j] = sign * moments[ids[word]]
+        end
+    end
+    return Hermitian(matrix, :U)
+end
+
+function spectrum(o, terms, L, k, moments)
+    n, block = coefficients(o, terms, L, k, length(moments))
+    return eigvals(Symmetric(reshape(block * moments, n, n), :L))
+end
+
+BLAS.set_num_threads(1)
+@testset "Full versus momentum-space moments" begin
+    L = 4
+    rng = MersenneTwister(2347)
+    for label in 0:1
+        basis = QMBCertify.split_basis(L, 2, label; lattice="square", extra=true)
+        words = unique(sort.(basis))
+        o = orbits(words, L)
+        ids = Dict{Word,Int32}(Word() => 1)
+        terms = products(o, L, ids)
+        moments = randn(rng, length(ids))
+        moments[1] = 1
+        direct = eigvals(direct_matrix(words, L, ids, moments))
+        combined = Float64[]
+        for x in 0:L-1, y in 0:L-1
+            values = spectrum(o, terms, L, (x,y), moments)
+            a, b = min(x,L-x), min(y,L-y)
+            @test values ≈ spectrum(o, terms, L, (max(a,b), min(a,b)), moments) atol=1e-10
+            append!(combined, values)
+        end
+        @test length(combined) == length(words)
+        @test sort(combined) ≈ direct atol=1e-9
+    end
+end
+
+@testset "Upstream GSB: distinct arrays versus commuting Pauli words" begin
+    for (L, expected) in ((4,360), (6,1134), (8,0), (10,0))
+        raw = vcat([QMBCertify.split_basis(L, L == 10 ? 3 : 4, label;
+                    lattice="square", extra=true) for label in 0:3]...)
+        @test allunique(raw)
+        @test all(w -> allunique(cld.(w,3)), raw)
+        canonical = sort.(raw)
+        @test length(raw) - length(unique(canonical)) == expected
+        @test allunique(filter(w -> length(w) != 2, canonical))
+    end
+end
+
+@testset "Wang IV D/E: support and all axis assignments" begin
+    for L in (6, 8, 10)
+        # Build the paper's shapes in Cartesian coordinates, without the
+        # upstream site-numbering or the Fourier orbit implementation.
+        supports = Set{Vector{Int}}([Int[]])
+        for x in 0:L-1, y in 0:L-1
+            site(a,b) = mod(x+a,L)*L + mod(y+b,L)
+            i = site(0,0)
+            push!(supports, [i])
+            for a in -3:3, b in -3:3
+                (a,b) == (0,0) || push!(supports, sort([i,site(a,b)]))
+            end
+            for a in (-1,1), b in (-1,1)
+                push!(supports, sort([i,site(a,0),site(0,b)]))
+            end
+            push!(supports, sort([i,site(1,0),site(-1,0)]), sort([i,site(0,1),site(0,-1)]))
+            L == 10 || push!(supports, sort([i,site(1,0),site(0,1),site(1,1)]))
+        end
+        words = Set{Word}()
+        counts = Dict{Vector{Int},Int}()
+        for label in 0:3
+            for word in QMBCertify.split_basis(L, L == 10 ? 3 : 4, label; lattice="square", extra=true)
+                key = sort(word)
+                key in words && continue
+                push!(words, key)
+                sites = Int[]
+                for p in key
+                    x,y = QMBCertify.location(cld(Int(p),3))
+                    push!(sites, (x-1)*L+y-1)
+                end
+                sort!(sites)
+                counts[sites] = get(counts, sites, 0) + 1
+            end
+        end
+        @test Set(keys(counts)) == supports
+        @test all(n == 3^length(s) for (s,n) in counts)
+        println("L=$L: $(length(supports)) supports, $(length(words)) distinct Pauli words")
+    end
+end
+
+@testset "Wang sector equivalences" begin
+    for L in (4,6,8,10)
+        degree = L == 10 ? 3 : 4
+        sector(i) = QMBCertify.split_basis(L, degree, i; lattice="square", extra=true)
+        for label in (2,3)
+            rotate(p) = UInt16(3*div(p-1,3) + mod1(p+label-1,3))
+            @test Set(sort(rotate.(w)) for w in sector(1)) == Set(sort.(sector(label)))
+        end
+    end
+end
+
+@testset "Seven-spin corner positivity" begin
+    # Axis-averaged ferromagnetic product states, mixed over opposite signs.
+    # Only same-axis strings of even length survive, with expectation 1/3.
+    ids = Dict{Word,Int32}(Word() => 1)
+    blocks = Fourier.corner_blocks(6, ids)
+    y = zeros(length(ids))
+    for (word, col) in ids
+        y[col] = isempty(word) ? 1 : all(p -> p % 3 == first(word) % 3, word) ? 1/3 : 0
+    end
+    projected = [Symmetric(reshape(block * y, 64, 64), :L) / 128 for block in blocks]
+    rho = zeros(ComplexF64, 128, 128)
+    for v in ([1,0], [0,1], [1,1], [1,-1], [1,im], [1,-im])
+        state = foldl(kron, fill(normalize(v), 7))
+        rho += state * state' / 6
+    end
+    for p in 0:1
+        states = [i+1 for i in 0:127 if count_ones(i) % 2 == p]
+        @test projected[p+1] ≈ rho[states,states] atol=1e-12
+    end
+end
+
+if ARGS == ["--full"]
+    @testset "L=$L: all momenta versus the real wedge" for L in (6, 8)
+        # Independently evaluate complex Fourier sums of a generic moment
+        # assignment. No real-basis transformation or spatial folding here.
+        rng = MersenneTwister(L)
+        for label in 0:1
+            words = QMBCertify.split_basis(L, 4, label; lattice="square", extra=true)
+            o = orbits(words, L)
+            ids = Dict{Word,Int32}(Word() => 1)
+            terms = products(o, L, ids)
+            y = randn(rng, length(ids))
+            y[1] = 1
+            data = map(t -> t == 0 ? 0.0 : sign(t)*y[abs(t)], terms)
+            folded = Dict((x,z) => spectrum(o, terms, L, (x,z), y) for x in 0:L÷2 for z in 0:x)
+            # Group identical translated words explicitly. This computes the
+            # norms of the Fourier rows without using real_basis or stabilizers.
+            copies = map(o.reps) do w
+                groups = Dict{Word,Vector{Int}}()
+                for (i, r) in enumerate(o.shifts)
+                    push!(get!(groups, Fourier.transform(w, L, r), Int[]), i)
+                end
+                collect(values(groups))
+            end
+            @test sum(length, copies) == length(Set(sort.(words)))
+            if L == 6 && label == 0
+                @test any(g -> length(g) == L^2÷2, copies)
+            end
+            for k in o.shifts
+                phases = [exp(2π*im*dot(k,r)/L) for r in o.shifts]
+                n = length(o.reps)
+                matrix = reshape(transpose(phases) * reshape(data, L^2, n*n), n, n)
+                norms = [sqrt(sum(abs2(sum(phases[idx])) for idx in g))/L for g in copies]
+                keep = norms .> 1e-10
+                @test norm(matrix[.!keep,:]) < 1e-9
+                matrix = matrix[keep,keep] ./ (norms[keep] * norms[keep]')
+                @test matrix ≈ matrix' atol=1e-9
+                x, z = min.(k, L .- k)
+                @test eigvals(Hermitian(matrix)) ≈ folded[max(x,z),min(x,z)] atol=1e-9
+            end
+        end
+    end
+end

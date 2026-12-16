@@ -16,6 +16,14 @@ dependencies = [
     "torch==2.10.0",
 ]
 
+[project.optional-dependencies]
+sdp = [
+    "cvxpy==1.7.5",
+    "juliapkg>=0.1.17,<0.2",
+    "mosek==11.2.9",
+    "scs==3.3.2",
+]
+
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 package = false

@@ -1,6 +1,6 @@
 ---
 name: long-running-experiments
-description: Use before MinSR CPU or GPU experiments expected to take at least 30 minutes in total, run unattended, or need queued transitions, checkpoint handoffs or deadlines. Covers training, measurement, ED and benchmarks. Also use for requested short-job monitoring, stalls, recovery, deadline changes and result handoffs. Skip quick foreground tests, estimates and static analysis.
+description: Use before MinSR CPU or GPU experiments expected to take at least 30 minutes in total, run unattended, or need queued transitions, checkpoint handoffs or deadlines. Covers training, measurement, SDP, ED and benchmarks. Also use for requested short-job monitoring, stalls, recovery, deadline changes and result handoffs. Skip quick foreground tests, estimates and static analysis.
 ---
 
 # MinSR experiment lifecycle
@@ -9,7 +9,7 @@ description: Use before MinSR CPU or GPU experiments expected to take at least 3
 
 Read `AGENTS.md`. Confirm scope, resource availability, absolute deadline and time zone, stages, acceptance criteria and authorized actions. Treat execution, delegation, heartbeat creation, recovery and Goal changes as separate permissions. Record the user's reporting unit per task in a plan-specific manifest under `runs/.tmp/`:
 
-- `stage`: report each verified result, even after automatic handoff. Default for individually requested experiments.
+- `stage`: report each verified result, even after automatic handoff. Default for independent SDP variants and individually requested experiments.
 - `lane`: report when a device's batch ends with no worker or successor. Default for continuous GPU sweeps.
 - `queue`: report once all lanes finish. Use for aggregate-only requests.
 
@@ -19,7 +19,7 @@ Preserve existing task-specific instructions. Always escalate confirmed exceptio
 
 Record command, revision, local changes, device assignments, stage inputs, expected artifacts and exit markers. Use fresh processes per configuration; check physical GPU identities or CPU affinity and memory limits. Use a supported independent runner with a deadline, allowing time for final measurements and shutdown. Version launchers instead of editing live scripts. Let the queue validate each exit and artifact before advancing; isolate failed lanes.
 
-Record start time, queue and worker IDs, console and stage paths. Share logs per `AGENTS.md`. Verify the live queue, configuration and two advancing finite steps after warmup. On extensions reconcile watchdogs, stops, heartbeat expiry and final reminders.
+Record start time, queue and worker IDs, console and stage paths. Share logs per `AGENTS.md`. Verify the live queue, configuration and two advancing finite steps after warmup. For silent SDP assembly, verify worker identity, CPU time and memory samples; check solver iterations once available. On extensions reconcile watchdogs, stops, heartbeat expiry and final reminders.
 
 ## Monitoring and handoff
 
@@ -35,4 +35,4 @@ Preserve failures. Before an authorized retry, rule out active writers, check de
 
 ## Completion
 
-Verify every requested stage and downstream artifact. For measurements check seeds, sample counts, symmetry and proposals; recompute mean and centered variance, separating statistical error and drift. Distinguish retraining from repeated measurements and separate device timings. Report partial results as partial. Retire only this plan's monitor and reminders.
+Verify every requested stage and downstream artifact. For measurements check seeds, sample counts, symmetry and proposals; recompute mean and centered variance, separating statistical error and drift. Distinguish retraining from repeated measurements and separate device timings. For SDP report termination code, solution status, residuals, gap, reference error and peak memory. Report partial results as partial. Retire only this plan's monitor and reminders.
