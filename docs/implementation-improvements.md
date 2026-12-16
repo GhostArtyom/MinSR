@@ -36,7 +36,11 @@ RTX 5060 Ti 上固定 16 × 16 权重和 10000 个样本，按基线、优化、
 
 `nsamples` 是采样链数。`max_parallel` 限制单次前向的输入数，按展开后的对称轨道成员计数。设置 `projected_forward_batch` 可在该上限内固定对称性前向批量。`jacobian_batch` 按求导的样本构型计数，中心化、Gram 矩阵和求解都使用全部样本。
 
-直接调用 PyTorch MinSR 且未指定 `jacobian_batch` 时，先用 GPU 空闲显存和分配器可复用缓存估算预算，再按进程上限截断，并预留设备总显存的 10%。整批求导逐参数块产出导数，按同时存在的激活、当前块的工作区和可能累积的导数缓存估算。拆批还要在求导时为全部样本组装原生精度的导数，再按状态精度为中心化预留空间。整批预算不足时，按拆批模型选择起始批量。有至少两个样本时，底层估算的起始批量至少为 2。PyTorch CUDA 训练示例默认采用 1000 个样本/批。若计划的 GPU 缓存遇到显存不足，用原样本改为主机缓存，必要时将求导批量降至一个样本。 [PyTorch MinSR 实现](../quantax_torch/optimizer/minsr.py) · [训练示例的默认批量与缓存规划](pytorch-migration-plan.md#cuda-resnet-批量默认值)
+直接调用 PyTorch MinSR 且未指定 `jacobian_batch` 时，先用 GPU 空闲显存和分配器可复用缓存估算预算，再按进程上限截断，并预留设备总显存的 10%。整批求导逐参数块产出导数，按同时存在的激活、当前块的工作区和可能累积的导数缓存估算。整批预算不足时，按拆批模型选择起始批量。有至少两个样本时，底层估算的起始批量至少为 2。PyTorch CUDA 训练示例默认采用 1000 个样本/批。计划的 GPU 缓存遇到显存不足时，使用原样本优先在显存内重算、分块和缩批，必要时把求导批量降至一个样本。`--no-host-jacobian-cache` 禁止最终转用主机雅可比缓存。[PyTorch MinSR 实现](../quantax_torch/optimizer/minsr.py) · [训练示例的默认批量与缓存规划](pytorch-migration-plan.md#cuda-resnet-批量默认值)
+
+### ResNet 宽分块推理试验
+
+在启动进程前设置 `MINSR_WIDE_CONV=1`，可让 [周期卷积](../quantax_torch/nn/_periodic_cuda.py)在 10 × 10 格点、输入输出均为 64 通道、居中 3 × 3 卷积时每块计算 128 个输出位置。其他形状仍使用原路径。此选项只改变推理分块，保留 IEEE FP32 累加和尾块掩码。默认关闭。调试时分别核对采样与局域能量耗时，不要将一张卡的结果推广到所有 GPU。切换选项后重新启动进程，以免复用已有的 CUDA Graph。
 
 ### Ozaki 矩阵乘法
 

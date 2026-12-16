@@ -1,4 +1,4 @@
 interface:
   display_name: "Long-running MinSR Experiments"
-  short_description: "Run and monitor MinSR jobs with or without Paseo"
-  default_prompt: "Use $long-running-experiments to plan, monitor and verify this MinSR queue."
+  short_description: "Manage CPU and GPU experiments and short-job monitoring"
+  default_prompt: "Use $long-running-experiments to run or monitor this experiment with its own reporting policy."

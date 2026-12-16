@@ -1,49 +1,38 @@
 ---
 name: long-running-experiments
-description: Launch, monitor, recover and verify long MinSR training, measurement and benchmark queues on one or more GPUs, with optional Paseo monitoring. Use for unattended runs, stalls, deadline changes and result handoffs, not quick tests or static analysis.
+description: Use before MinSR CPU or GPU experiments expected to take at least 30 minutes in total, run unattended, or need queued transitions, checkpoint handoffs or deadlines. Covers training, measurement, ED and benchmarks. Also use for requested short-job monitoring, stalls, recovery, deadline changes and result handoffs. Skip quick foreground tests, estimates and static analysis.
 ---
 
-# Long-running MinSR experiments
+# MinSR experiment lifecycle
 
-## Establish the run contract
+## Run contract
 
-- Read the checkout's `AGENTS.md`. Record the absolute deadline and time zone, assigned devices, seed matrix, stage lengths, measurement protocol and expected artifacts. Separate permission to run jobs, delegate monitoring, recover failed jobs and change Goal state. A paused Goal is not permission to resume it.
-- Check actual device visibility and current jobs. Start one process per assigned GPU with explicit device selection; log the physical device name. Do not infer the card from the remapped CUDA ordinal. Keep each configuration in a fresh process.
-- Use the repository's run layout. Keep a unique queue manifest under `runs/.tmp/` with the command, revision and local changes, PID or job ID, start time, console and stage paths, deadline, expected terminal marker and exit status. Distinguish a queue from a worker or one stage. Never edit a running shell script in place; version the next launcher instead.
+Read `AGENTS.md`. Confirm scope, resource availability, absolute deadline and time zone, stages, acceptance criteria and authorized actions. Treat execution, delegation, heartbeat creation, recovery and Goal changes as separate permissions. Record the user's reporting unit per task in a plan-specific manifest under `runs/.tmp/`:
 
-## Start and verify
+- `stage`: report each verified result, even after automatic handoff. Default for individually requested experiments.
+- `lane`: report when a device's batch ends with no worker or successor. Default for continuous GPU sweeps.
+- `queue`: report once all lanes finish. Use for aggregate-only requests.
 
-Use the host's supported background runner or scheduler. Enforce the deadline independently of the agent, reserve time for measurement and shutdown, and do not start a stage that cannot reasonably finish. When extending a deadline, check existing watchdogs, queued stop commands, monitor expiry and final reminders; do not assume a changed Goal changes any timer. Do not kill a process group to edit a deadline.
+Preserve existing task-specific instructions. Always escalate confirmed exceptions. A planned dependency wait is not completion.
 
-Share absolute Markdown links to the console and current stage file in chat as soon as available. Use a file index for a directory. Confirm the device and configuration from the log, at least two advancing finite steps after warmup, and live workers and queue. Treat severe persistent divergence as an exception even if values are finite. Keep successful stage messages distinct from final queue completion.
+## Launch and verification
 
-## Select monitoring by capability
+Record command, revision, local changes, device assignments, stage inputs, expected artifacts and exit markers. Use fresh processes per configuration; check physical GPU identities or CPU affinity and memory limits. Use a supported independent runner with a deadline, allowing time for final measurements and shutdown. Version launchers instead of editing live scripts. Let the queue validate each exit and artifact before advancing; isolate failed lanes.
 
-**Paseo with delegation and heartbeat authorization.** Check available providers and models. Prefer one read-only `codex/gpt-6.2-sol` monitor at low reasoning effort for all devices. Reuse it. Have it create its own 30-minute heartbeat (60 minutes for slower jobs or as requested), bounded by expiry and run count. Check the returned schedule, time zone and next fire. Do not run a second main-agent polling loop. If a final report was requested, arrange a single supported follow-up before the deadline. Replace obsolete reminders on extensions.
+Record start time, queue and worker IDs, console and stage paths. Share logs per `AGENTS.md`. Verify the live queue, configuration and two advancing finite steps after warmup. On extensions reconcile watchdogs, stops, heartbeat expiry and final reminders.
 
-Include these details in the heartbeat itself, not just the first conversation turn:
+## Monitoring and handoff
 
-```text
-Read only the named queue manifests, console logs, current stage logs and job status. Follow stage transitions and check the entire queue, including validation, benchmarks and repeats. Ignore superseded runs. Verify a suspected stall with a second observation and a live process or scheduler check. Notify the main agent only for a new exception or requested completion, once per event, with queue ID, timestamp, last step, evidence and file paths. Do not change jobs, Goals, settings or drivers. Stop at the stated deadline.
-```
+When authorized, use [the heartbeat instructions](references/heartbeat.md) for one read-only monitor per independent plan. Choose 10 or 15 minutes for short monitored stages, 30 for normal runs, 60 for slow runs. Do not run a parallel main-agent polling loop. Without monitoring support, provide job ID, deadline, logs and a manual check. Disclose if a job cannot survive disconnect.
 
-**Paseo without a monitor, or a host without Paseo.** Use only capabilities actually available. Without heartbeats, skip scheduling and do not simulate heartbeats with repeated main-agent wakeups. Without Paseo, skip Paseo tools, Goal transitions and agent messaging; do not install services. Keep the local job independent of the chat when supported. Provide the job ID, deadline, logs and a manual check, and say that inspection is on request. If background execution cannot survive disconnect, disclose this before starting unattended work.
+Verify notifications against current artifacts and worker identity. Relay new results and successor log links to the user at the agreed granularity. Use the host's Goal Manager; pause after verified startup only when requested. Leave a paused Goal paused unless the user authorizes resumption. Manual stops override earlier automation.
 
-```bash
-# Linux or WSL: substitute the recorded job identity and actual paths.
-ps -p "$pid" -o pid,ppid,stat,etime,time,comm
-tail -n 5 "$queue_log" "$console_log" "$stage_log"
-```
+## Recovery
 
-On Windows use `Get-Process -Id $jobPid` and `Get-Content -LiteralPath $stageLog -Tail 5`. For a cluster, use the scheduler's job status and log paths instead of local PIDs.
+Check exit status, traceback, child processes and recent step times. Account for compilation, thermalization, model assembly and checkpoint writes. A timeout or quiet log alone is not failure. For WSL GPU incidents consult [GPU recovery](references/wsl-gpu-recovery.md).
 
-## Goal and recovery
+Preserve failures. Before an authorized retry, rule out active writers, check device health and validate checkpoint identity and finite parameters. Use documented resume paths only. Distinguish rethermalization from exact replay. Retry at most once per failure unless explicitly directed otherwise.
 
-- With Paseo, use the injected Goal Manager as directed by the host. Read first. Only pause after healthy startup if the user requested it. Goal pause does not suspend the jobs or stop independent reminders. Keep a deliberate pause unless the user requested continuation or explicitly authorized recovery on a verified exception. If authorized, resume before recovery, confirm new progress, update the monitor's targets, then pause again as requested. Never let the monitor change the main Goal.
-- Compare timestamps and step counts against recent step times, thermalization, compilation, plotting and checkpoint writes. A live PID, low GPU utilization, an observation timeout or a status file alone is insufficient. Inspect the queue exit status, child processes and last traceback. A failed validation can leave an idle GPU after a successful stage.
-- For simultaneous WSL stalls, preserve timestamps, device mapping, process status, relevant Windows System events and any existing WPR capture. Correlate `nvlddmkm` event 153 with the last steps; it does not establish a root cause. A PowerShell window is not proof of recording. Check the named WPR instance with appropriate permissions, recording interval, lost events and actual ETL output. Never elevate, change security settings, restart drivers or enable tracing without authorization.
-- Before retrying, check for active writers, validate checkpoint metadata and finite parameters, and confirm device health in a fresh process. Stop only verified owned jobs with permission. Preserve failed artifacts. Use a documented resume path only if its preconditions hold; distinguish a rethermalized continuation from an exact replay. Otherwise start a fresh run if budget permits. Limit automatic recovery to one attempt per failure unless explicitly directed; escalate repeated failures instead of looping.
+## Completion
 
-## Finish
-
-Verify all requested stages and final markers, including downstream jobs. Match checkpoint identities, seeds, sample counts, steps, symmetry and proposal counts. Recompute the mean and centered variance from measurement rows; separate block error estimates from variance and flag drift. Report same-device timings separately from cross-device runs, and distinguish fixed-weight repeats from retraining. Include failures, limitations and absolute file links. Retire owned monitoring and redundant reminders when the work is done. Never mark a partial queue complete.
+Verify every requested stage and downstream artifact. For measurements check seeds, sample counts, symmetry and proposals; recompute mean and centered variance, separating statistical error and drift. Distinguish retraining from repeated measurements and separate device timings. Report partial results as partial. Retire only this plan's monitor and reminders.

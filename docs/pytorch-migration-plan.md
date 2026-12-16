@@ -44,7 +44,22 @@
 
 对称训练和测量的前向输入按轨道成员计。可用 `--projected-forward-batch` 覆盖这两个阶段的采样前向批量。局域能量前向和训练雅可比分别用 `--local-energy-forward-batch` 和 `--jacobian-batch` 覆盖。局域能量默认批量受 `max_parallel` 限制并向下取整到完整轨道。局域能量和雅可比计算遇到显存不足时会用原样本缩批重试。首步日志记录前向上限和实际局域能量及雅可比批量。[RTX 4090 实测耗时](pytorch-cuda-benchmark.md#rtx-4090-实测) · [训练和测量实现](../examples_torch/workflows.py)
 
-每个 CUDA 训练阶段在热化并计算首批局域能量后规划雅可比缓存，用当时的可用显存为导数和 FP64 工作区安排预算。显存足够时把完整雅可比留在 GPU。二维实值 ResNet 在 `external` 模式下使用 Ozaki 时，完整缓存超预算可逐参数组构造 Gram。整组也放不下时，每次只生成所需的部分参数列，按原顺序每次累加一个 Gram 块，求解后重算未保留的导数。仍超预算时使用主机缓存。首步日志记录显存预算、缓存方式及每次处理的列数，后续步沿用。运行中遇到显存不足时使用原构型和求解右端切换缓存，必要时缩小求导批量。普通和对称训练分别规划，固定权重测量只用到采样和局域能量。[缓存规划代码](../quantax_torch/optimizer/minsr.py) · [参数分块代码](../quantax_torch/optimizer/_device_jacobian.py)
+普通和对称训练分别在计算首批局域能量后规划 GPU 雅可比缓存。二维实值 ResNet 在 `external` 模式下使用 Ozaki 时，可按参数组或参数列构造 Gram。显存更紧时，`stream=True` 按样本批重算各组输入，直接填充 GPU 上的 FP64 Gram 工作区，不再另存整块 FP32 导数。每个参数列块仍包含所有样本。固定权重测量无需雅可比。[缓存规划代码](../quantax_torch/optimizer/minsr.py) · [参数分块代码](../quantax_torch/optimizer/_device_jacobian.py)
+
+显存不足时保留原样本和求解右端。若求解时首组导数占用整块显存，先释放该缓存并在求解后重算。其余 GPU 重试依次减少缓存、缩小参数分块或求导批量。默认允许最后使用主机缓存；传入 `--no-host-jacobian-cache` 或设置 `MinSR(..., host_jacobian_cache=False)` 后，显存不足会明确报错，不会把雅可比移到主机。这不限制驱动分页、日志及检查点读写。
+
+### 求解器精度对照
+
+默认求解器为 FP64 `eigh`。实验选项 `--experimental-lanczos` 只用于 1000 或 10000 样本，不能和 `--diagnostics` 同时启用。1000 样本从 256 维开始检查，最多 999 维；10000 样本从 1024 维开始，最多 3072 维。基底和 Gram 留在原设备，投影三对角系数传到 CPU 求解。移位残差和相邻投影解的变化只用于判断收敛，不能保证最终参数误差。未收敛时回退完整分解，训练日志逐步记录实际后端、维数和原因。[实验求解器](../quantax_torch/optimizer/_lanczos.py)
+
+以下两条命令各跑两次，一次保持默认，另一次追加 `--experimental-lanczos`。使用同一设备、环境和种子，分开保存输出。16 × 16 比较全流程测量均值、分块误差和中心方差。30 × 64 短测用于比较运行时间和早期训练轨迹，10 轮测量不用于判断最终收敛。另用相同权重和构型比较单步更新；1000 样本的速度不能外推到 10000 样本。
+
+```bash
+.venv/bin/python -m examples_torch.run_pipeline --depth 16 --channels 16 --nsamples 1000 --seed 2347 --steps 2000 --symm-steps 1000 --measure-steps 100 --no-host-jacobian-cache
+.venv/bin/python -m examples_torch.run_pipeline --depth 30 --channels 64 --nsamples 1000 --seed 2347 --steps 100 --symm-steps 50 --measure-steps 10 --no-host-jacobian-cache --output-dir runs/benchmarks/resnet-3064-short
+```
+
+### CUDA 训练后端
 
 两个训练阶段的中心化和求解使用全部样本。CUDA 实值 ResNet 训练默认使用项目依赖中的 cuBLAS 13.11.0.59，通过逐块 Ozaki FP64 `DSYRK` 构造 Gram。环境缺少兼容库时沿用原生路径。特征分解默认使用 PyTorch `default`，训练日志记录实际采用的 Gram 后端。[CUDA 开关](#cuda-开关)
 
@@ -122,6 +137,8 @@ PyTorch 固定权重测量在热化结束后保存 `thermalized.pt`，包含全�
 专用前向核在支持 Triton 的 NVIDIA CUDA 设备（计算能力 8.0 起）上按网络形状和精度启用。局域能量重放需要兼容的前向实现，整批复用 CUDA Graph，尾批直接求值。ResNet 的压缩采样会先尝试用一张图处理所有链，显存不足时再分组重放。卷积 Transformer 通常重放固定批量的采样前向，部分普通训练配置可以重放完整提议。实际路径可查训练日志和测量摘要。[CUDA 分派](../examples_torch/workflows.py) · [采样重放](../quantax_torch/sampler/metropolis.py)
 
 ### Ozaki 所用的 cuBLAS 版本
+
+Windows 原生短测使用独立的 Python 3.11 环境，不直接套用仅覆盖 Linux 的根目录锁文件。在已装 `torch==2.10.0+cu128` 和其余项目依赖的测试环境中，用 `uv pip install --python <测试环境>/Scripts/python.exe triton-windows==3.6.0.post26 nvidia-cublas==13.11.0.59` 添加优化依赖。未指定 `CC` 时由 Triton 选择主机编译器，包括随包提供的 TinyCC。`auto` 在 NVIDIA 包内查找 `nvidia/cu13/bin/x86_64/cublas64_13.dll`，不替换 PyTorch 自带的 CUDA 12 库。用同一解释器运行 `-m scripts.check_torch --cuda-fast-paths`；若输出跳过 Ozaki 或周期卷积检查，不能算对应优化验证通过。[运行时检测](../quantax_torch/nn/_cuda_support.py) · [库选择](../quantax_torch/optimizer/minsr.py) · [数值检查](../scripts/check_torch.py)
 
 CUDA Toolkit 13.5 基础版的 cuBLAS 13.10.0.20 已支持 FP64 `DSYRK` 的 Ozaki-II。已在 RTX 5060 Ti 上验证 PyTorch `+cu128` 单独加载 13.5 Update 1 的 cuBLAS 13.11.0.59。新版库用于 Gram 构造，完整特征分解和伴随雅可比乘法使用 PyTorch 的 FP64 路径。[基础版发布说明](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-toolkit-release-notes/index.html) · [Update 1 发布说明](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html) · [Ozaki 原理](implementation-improvements.md#ozaki-矩阵乘法) · [训练与测量分项实测](pytorch-cuda-benchmark.md#ozaki-在训练和测量中的适用范围)
 

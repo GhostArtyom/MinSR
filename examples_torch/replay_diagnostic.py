@@ -102,6 +102,7 @@ def replay(snapshot, device=None):
 
     optimizer = qtx.optimizer.MinSR(state, hamiltonian, solver=solve,
                                    jacobian_batch=snapshot["jacobian_batch"],
+                                   host_jacobian_cache=config.host_jacobian_cache,
                                    local_energy_observer=observe,
                                    energy_spike_guard=snapshot.get("energy_spike_guard", False),
                                    ozaki_cublas=config.ozaki_cublas)

@@ -1,6 +1,7 @@
 """Optional CUDA kernels for ResSum inference; convolution uses IEEE FP32."""
 
 import math
+import os
 from functools import cache
 
 import torch
@@ -14,6 +15,10 @@ from .activation import Exp, Scale, SinhShift
 from .modules import Conv, Sequential
 from .nqs_layers import ConvSymmetrize, ReshapeConv
 from .sum_nets import ResBlock
+
+
+# Select before graph capture. The wider tile is not faster on every GPU.
+_WIDE_64 = os.environ.get("MINSR_WIDE_CONV") == "1"
 
 
 @triton.jit
@@ -54,22 +59,32 @@ def _periodic_conv(X, W, B, Y, RES, Y_NEXT, next_scale, COUNT, start, npositions
                    C: tl.constexpr, KH: tl.constexpr, KW: tl.constexpr,
                    TOP: tl.constexpr, LEFT: tl.constexpr, BN: tl.constexpr,
                    HAS_BIAS: tl.constexpr, RELU: tl.constexpr, RES_CHANNELS: tl.constexpr,
-                   PREPARE_NEXT: tl.constexpr, UNROLL_3X3: tl.constexpr = False):
+                   PREPARE_NEXT: tl.constexpr, UNROLL_3X3: tl.constexpr, BM: tl.constexpr):
     # One implicit GEMM row per output site. Wrap during the load instead of
     # materializing a padded tensor. Walk one 16-channel tile of one tap at a time.
     if ORBIT:
         npositions = tl.minimum(npositions, _active_inputs(COUNT, start, ORBIT) * H * WIDE)
-    active = tl.program_id(0) * 64 < npositions if ORBIT else True
+    active = tl.program_id(0) * BM < npositions if ORBIT else True
     if active:
-        site = tl.program_id(0) * 64 + tl.arange(0, 64)
+        site = tl.program_id(0) * BM + tl.arange(0, BM)
         out = tl.program_id(1) * BN + tl.arange(0, BN)
         lattice = site // (H * WIDE)
         row = site // WIDE % H
         col = site % WIDE
         tiles: tl.constexpr = (C + 15) // 16
         valid_out = out < C if C % BN else tl.full((BN,), True, tl.int1)
-        acc = tl.full((64, BN), 0, tl.float32)
-        if UNROLL_3X3:
+        acc = tl.full((BM, BN), 0, tl.float32)
+        if BM == 128:
+            # Centered 3x3 only. Offsets wrap once, even at a lattice boundary.
+            for tap in tl.range(9, loop_unroll_factor=1):
+                dy = tap // 3 - 1
+                dx = tap % 3 - 1
+                h = tl.where(row + dy < 0, H - 1, tl.where(row + dy >= H, 1 - H, dy))
+                w = tl.where(col + dx < 0, WIDE - 1, tl.where(col + dx >= WIDE, 1 - WIDE, dx))
+                pos = (site + h * WIDE + w) * C
+                for tile in tl.static_range(4):
+                    acc = _conv_channels(X, W, acc, pos, out, tap, tile, site < npositions, valid_out, C)
+        elif UNROLL_3X3:
             # The 3x3 taps offset each coordinate by at most one site.
             # Use at most one wrap, keeping FP32 accumulation in tap order.
             for tap in tl.static_range(9):
@@ -200,11 +215,14 @@ def _convolve(conv, x, *, relu=False, residual=None, next_denominator=None, acti
     bn = min(64, max(16, triton.next_power_of_2(channels)))
     unroll = (not active[2] and (height, width, channels, kh, kw, top, left) == (10, 10, 16, 3, 3, 1, 1)
               and _unroll_3x3_device(x.device))
-    _periodic_conv[(triton.cdiv(npositions, 64), triton.cdiv(channels, bn))](
+    wide = _WIDE_64 and (height, width, channels, kh, kw, top, left) == (10, 10, 64, 3, 3, 1, 1)
+    bm = 128 if wide else 64
+    _periodic_conv[(triton.cdiv(npositions, bm), triton.cdiv(channels, bn))](
         features, weights, conv.bias, result, skip, prepared, next_scale,
         *active[:2], npositions, active[2], height, width, channels,
         kh, kw, top, left, bn, conv.bias is not None, relu,
-        0 if residual is None else residual.shape[1], prepared is not None, unroll, num_warps=4 if unroll else 2,
+        0 if residual is None else residual.shape[1], prepared is not None, unroll, bm,
+        num_warps=4 if unroll or wide else 2, **({"num_stages": 2} if wide else {}),
     )
     result = result.permute(0, 3, 1, 2)
     return result if prepared is None else (result, prepared.permute(0, 3, 1, 2))

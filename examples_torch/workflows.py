@@ -432,11 +432,19 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
         diagnostics = None
         if config.diagnostics:
             diagnostics = StepDiagnostics(config, state, hamiltonian, run, f"train{suffix}", logger, diagnostics_file)
+        solver = None if diagnostics is None else diagnostics.solve
+        if config.experimental_lanczos:
+            from quantax_torch.optimizer._lanczos import adaptive_lanczos
+
+            solver = (adaptive_lanczos(start=256, interval=32, limit=999) if config.nsamples == 1000
+                      else adaptive_lanczos())
+            logger.info("Experimental adaptive FP64 Lanczos enabled; fallback: FP64 eigh.")
         optimizer = qtx.optimizer.MinSR(
             state, hamiltonian, jacobian_batch=jacobian_batch, logger=logger, tune_cuda_backends=False,
-            solver=None if diagnostics is None else diagnostics.solve,
+            solver=solver,
             local_energy_observer=None if diagnostics is None else diagnostics.record_energy,
             energy_spike_guard=True, ozaki_cublas=ozaki_cublas,
+            host_jacobian_cache=config.host_jacobian_cache,
         )
         setup_plot_font()
         thermal_progress = None if resume_step else thermalization_progress(logger, start)
@@ -457,6 +465,10 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
                 if cuda and n == resume_step + 1:
                     optimizer.plan_jacobian_cache(samples)
                 update = optimizer._step_with_retry(samples, energy_rhs)
+                if config.experimental_lanczos:
+                    info = optimizer._solver_info
+                    logger.info(f"Solve step={n} backend={info['backend']} dimension={info.get('dimension', 0)} "
+                                f"reason={info.get('reason', 'converged')}")
                 scaled_step = update * config.step_size
                 if diagnostics is not None:
                     diagnostics.record_update(scaled_step)
@@ -481,6 +493,7 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
                 state.save(run / f"params{suffix}_{n}.pt", metadata={
                     "network": config.network, "L": config.L, "system": config.system,
                     "symmetry": _sector(config, symmetric), "step": n, "seed": config.seed,
+                    **({"solver": "experimental_lanczos"} if config.experimental_lanczos else {}),
                     "reweight": reweight, **({"gram": "Ozaki FP64 DSYRK"} if optimizer.ozaki_cublas else {}),
                 })
             end = perf_counter()

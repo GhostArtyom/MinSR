@@ -2,7 +2,7 @@ import logging
 import math
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, distribution
 from itertools import islice
 from operator import index
@@ -123,7 +123,8 @@ class MinSR(TDVP):
     """
 
     def __init__(self, state, hamiltonian, solver=None, *, jacobian_batch=None, process_group=None, logger=None,
-                 local_energy_observer=None, tune_cuda_backends=True, energy_spike_guard=False, ozaki_cublas=None):
+                 local_energy_observer=None, tune_cuda_backends=True, energy_spike_guard=False, ozaki_cublas=None,
+                 host_jacobian_cache=True):
         super().__init__(state, hamiltonian, solver=minsr_pinv_eig() if solver is None else solver,
                          local_energy_observer=local_energy_observer, energy_spike_guard=energy_spike_guard)
         if self.vs_type == 1:
@@ -133,6 +134,7 @@ class MinSR(TDVP):
             if jacobian_batch < 1:
                 raise ValueError("jacobian_batch must be positive.")
         self.jacobian_batch = jacobian_batch
+        self.host_jacobian_cache = host_jacobian_cache
         self._logger = logger if logger is not None else logging.getLogger(__name__)
         self.process_group = process_group
         self._layers = tuple(_block_layers(net, split_conv_attention=state.device.type == "cuda")
@@ -172,9 +174,13 @@ class MinSR(TDVP):
         try:
             package = distribution("nvidia-cublas")
         except PackageNotFoundError:
+            if sys.platform == "win32":
+                return None
             path = Path(sys.prefix) / "lib" / "minsr-cublas" / "libcublas.so.13"
         else:
-            path = package.locate_file("nvidia/cu13/lib/libcublas.so.13")
+            relative = ("nvidia/cu13/bin/x86_64/cublas64_13.dll" if sys.platform == "win32"
+                        else "nvidia/cu13/lib/libcublas.so.13")
+            path = package.locate_file(relative)
         if not path.is_file():
             return None
         try:
@@ -206,7 +212,7 @@ class MinSR(TDVP):
                            default=total_params)
         channels = max((p.shape[0] for p in params if p.ndim >= 3), default=1)
         orbit = self.state.nsymm * max(getattr(net, "direction_count", 1) for net in self.state.ansatz)
-        feature_bytes = orbit * self.state.nsites * channels * dtype_bytes
+        feature_bytes = orbit * int(self.state.nsites) * channels * dtype_bytes
         derivative_bytes = dtype_bytes * (2 if self.vs_type == 2 else 1)
         activations = 2 * (len(blocks) + 4) * feature_bytes
         block_row = widest_block * derivative_bytes
@@ -440,7 +446,9 @@ class MinSR(TDVP):
         mirror = False
         lower_only = False
         if _device_plan is not None:
-            blocks = device_jacobian_blocks(self, samples.spins, _device_plan)
+            width = min(max(_device_plan.widths), _device_plan.columns)
+            scratch = torch.empty((size * width,), dtype=dtype, device=T.device)
+            blocks = device_jacobian_blocks(self, samples.spins, _device_plan, scratch)
         elif _host_cache:
             blocks = self._host_jacobian_blocks(samples.spins)
         elif _native_cache:
@@ -451,13 +459,12 @@ class MinSR(TDVP):
         if _device_plan is not None:
             weight = weight.to(self._derivative_dtype)
             scale = (weight / samples.nsamples).sqrt()[:, None]
-            width = min(max(_device_plan.widths), _device_plan.columns)
-            scratch = torch.empty((size * width,), dtype=dtype, device=T.device)
         for i, raw in blocks:
             owned = i % world == rank
             if _device_plan is not None:
                 block = scratch[:raw.numel()].view(raw.shape)
-                block.copy_(raw)
+                if not _device_plan.stream:
+                    block.copy_(raw)
                 mean = (block.mT @ weight) / samples.nsamples
                 block.sub_(block.mean(dim=0)).mul_(scale)
             elif owned and type(self) is MinSR:
@@ -530,7 +537,11 @@ class MinSR(TDVP):
     def _solve(self, matrix, rhs):
         if matrix.dtype != self._gram_dtype:
             raise ValueError(f"MinSR Gram must be constructed in {self._gram_dtype}, got {matrix.dtype}.")
-        return super()._solve(matrix, rhs.to(matrix.dtype))
+        try:
+            return super()._solve(matrix, rhs.to(matrix.dtype))
+        except torch.cuda.OutOfMemoryError:
+            self._solve_oom = True
+            raise
 
     def solve(self, samples, Tmat, Ebar):
         rhs = _stack_components(Ebar) if self.vs_type == 2 else Ebar
@@ -613,7 +624,8 @@ class MinSR(TDVP):
             gram = count**2 * self._gram_dtype.itemsize
             tile = count * width * self._derivative_dtype.itemsize
             channels = groups[0][0].conv2.weight.shape[0]
-            row = self.state.nsymm * self.state.nsites * channels * 4
+            # np.prod(lattice_shape) can be a 32-bit scalar on Windows.
+            row = self.state.nsymm * int(self.state.nsites) * channels * 4
             batch = self._derivative_batch(samples.spins, host_cache=cache == "host")
             vjp = batch * ((len(groups) + 3) * row + 2 * width * 4)
             raw_cache = count * sum(widths) * 4
@@ -624,15 +636,23 @@ class MinSR(TDVP):
                 # In the projected case, retaining every intermediate for
                 # 16 orbit members can trigger physical VRAM paging under WSL.
                 save_features = self.state.nsymm == 1 or raw_cache <= budget
-                device_plan = plan_device_jacobian(samples=count, batch=batch, widths=widths, columns=columns,
-                                                   host_columns=host_columns, feature_bytes=row, budget=budget,
-                                                   save_features=save_features)
+                while batch:
+                    device_plan = plan_device_jacobian(samples=count, batch=batch, widths=widths, columns=columns,
+                                                       host_columns=host_columns, feature_bytes=row, budget=budget,
+                                                       save_features=save_features)
+                    if device_plan is not None:
+                        break
+                    batch //= 2
                 if device_plan is None:
                     cache, retain_before = "host", None
                 else:
                     cache, retain_before = "device-blocked", int(not device_plan.sliced)
+        if cache == "host" and not self.host_jacobian_cache:
+            raise torch.cuda.OutOfMemoryError("No GPU Jacobian plan fits and host Jacobian caching is disabled.")
         self._planned_cache = _JacobianCachePlan(count, cache, retain_before, device_plan)
         detail = "" if device_plan is None else (f" | {device_plan.raw_columns} columns/VJP pass"
+                                                  f" | {device_plan.batch} samples/batch"
+                                                  f" | stream={device_plan.stream}"
                                                   f" | {min(device_plan.raw_columns, device_plan.columns)} columns/Gram tile")
         self._logger.info(f"CUDA MinSR Jacobian cache plan: {cache or 'off'} | "
                           f"{available / 2**30:.2f} GiB available, {budget / 2**30:.2f} GiB budget{detail}")
@@ -667,6 +687,35 @@ class MinSR(TDVP):
         samples = self._gather_samples(samples)
         return self._step_with_retry(samples, self.get_Ebar(samples))
 
+    def _retry_gpu_cache(self, plan, current):
+        device = plan.device_plan
+        if device is None:
+            # Recompute the adjoint rather than keeping derivatives across the solve.
+            if plan.cache is not None:
+                return _JacobianCachePlan(plan.samples, None)
+            if current > 1:
+                self._jacobian_batch_limit = current // 2
+                return plan
+        else:
+            # An unsliced first group pins the entire raw workspace during
+            # the solve. Recompute it without changing the Gram tiling.
+            if self._solve_oom and plan.retain_before:
+                return replace(plan, retain_before=0)
+            # Reuse the existing sliced Gram tile boundaries.
+            columns = min(device.columns, max(1, _HOST_JACOBIAN_BLOCK_BYTES // (8 * plan.samples)))
+            if device.raw_columns > columns:
+                width = 2 * columns if device.raw_columns > 2 * columns else columns
+                device = replace(device, raw_columns=width, columns=columns, saved_inputs=(0,))
+            elif not device.stream:
+                width = min(columns, max(device.widths))
+                device = replace(device, raw_columns=width, columns=width, saved_inputs=(), stream=True)
+            elif device.batch > 1:
+                device = replace(device, batch=device.batch // 2)
+            else:
+                return None
+            return replace(plan, retain_before=0, device_plan=device)
+        return None
+
     @torch.no_grad()
     def _step_with_retry(self, samples, Ebar):
         if self.state.device.type != "cuda" or self.process_group is not None:
@@ -676,7 +725,10 @@ class MinSR(TDVP):
         initial_cache_limit = self._cache_limit
         initial_plan = self._planned_cache
         try:
+            if not self.host_jacobian_cache and (initial_plan is None or initial_plan.samples != samples.nsamples):
+                self.plan_jacobian_cache(samples)
             while True:
+                self._solve_oom = False
                 try:
                     return self._step_from_energy(samples, Ebar)
                 except torch.cuda.OutOfMemoryError as error:
@@ -686,16 +738,26 @@ class MinSR(TDVP):
                     )
                     expanded_cache = self._cache_limit is None and self._last_cache_plan[0] == "native"
                     planned_gpu = (self._planned_cache is not None and self._planned_cache.samples == samples.nsamples
-                                   and self._planned_cache.cache in ("native", "normalized", "device-blocked"))
+                                   and self._planned_cache.cache != "host")
                     if current <= 1 and not (planned_gpu or expanded_cache):
                         raise
                     message = str(error)
+                    if planned_gpu:
+                        retry = self._retry_gpu_cache(self._planned_cache, current)
+                        if retry is None and not self.host_jacobian_cache:
+                            raise
                 # Release references held by the failed attempt before
                 # returning unused CUDA allocator blocks to the driver.
                 torch.cuda.empty_cache()
                 if planned_gpu:
-                    self._planned_cache = _JacobianCachePlan(samples.nsamples, "host")
-                    self._logger.warning("MinSR CUDA out of memory. Retrying with a host Jacobian cache.")
+                    if retry is None:
+                        self._planned_cache = _JacobianCachePlan(samples.nsamples, "host")
+                        self._logger.warning("MinSR CUDA out of memory. Retrying with a host Jacobian cache.")
+                    else:
+                        self._planned_cache = retry
+                        stage = "solve" if self._solve_oom else "derivatives or Gram"
+                        self._logger.warning(f"MinSR CUDA out of memory ({stage}). Retrying on GPU: {retry}, "
+                                             f"batch limit={self._jacobian_batch_limit}.")
                     continue
                 if expanded_cache:
                     self._cache_limit = _DERIVATIVE_CACHE_BYTES
@@ -721,6 +783,8 @@ class MinSR(TDVP):
             cache, retain_before, device_plan = planned.cache, planned.retain_before, planned.device_plan
         else:
             cache, retain_before = self._cache_plan(samples, self._derivative_dtype.itemsize)
+        if cache == "host" and not self.host_jacobian_cache:
+            raise torch.cuda.OutOfMemoryError("Host Jacobian caching is disabled.")
         self._last_cache_plan = cache, retain_before
         if device_plan is not None:
             self._last_jacobian_batch = device_plan.batch

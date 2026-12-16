@@ -107,6 +107,8 @@ def check(reference):
     assert "quspin" not in sys.modules
     print("CPU MinSR, exchange sampling and local energies passed without QuSpin.")
     check_gram_precision("cpu")
+    check_adaptive_lanczos()
+    check_streamed_jacobian()
     check_builtin_ressum_symmetry("cpu")
 
 
@@ -192,6 +194,35 @@ def check_energy_centering(state, hamiltonian, samples):
     with patch.object(hamiltonian, "Oloc", return_value=local.new_tensor([-4.0, -2.0, -5.0])):
         torch.testing.assert_close(fixed.get_Ebar(weighted), reference.get_Ebar(weighted), rtol=0, atol=0)
     print("MinSR energy spike guard isolates a small-weight outlier and preserves ordinary updates.")
+
+
+def check_adaptive_lanczos():
+    import torch
+    from quantax_torch.optimizer._lanczos import adaptive_lanczos, _projection
+    from quantax_torch.optimizer.solver import minsr_pinv_eig
+
+    reference = minsr_pinv_eig()
+    values = torch.linspace(1, 2, 64, dtype=torch.float64)
+    gram, rhs = values.diag(), values.sqrt()
+    expected = reference(gram, rhs)
+    solve = adaptive_lanczos(start=8, interval=4, limit=48, tolerance=1e-9)
+    actual, info = solve(gram, rhs)
+    assert info["backend"] == "lanczos" and len(info["checks"]) >= 2
+    torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+    limited = adaptive_lanczos(start=2, interval=1, limit=3, tolerance=1e-12)
+    actual, info = limited(gram, rhs)
+    assert info["reason"] == "dimension limit"
+    torch.testing.assert_close(actual, expected)
+    for matrix, vector in ((gram[:8, :8], rhs[:8]), (gram, rhs * 0), (gram * 0, rhs)):
+        actual, info = solve(matrix, vector)
+        assert info["backend"] == "eigh"
+        torch.testing.assert_close(actual, reference(matrix, vector))
+    # At the soft cutoff the inverse is half the unfiltered value.
+    diagonal = torch.tensor([1e-12, 1.0], dtype=torch.float64)
+    coeff, _, _ = _projection(diagonal.numpy(), (diagonal * 0).numpy())
+    torch.testing.assert_close(torch.from_numpy(coeff), torch.tensor([5e11, 0.], dtype=torch.float64),
+                               rtol=1e-13, atol=0.)
+    print("Experimental Lanczos convergence, soft cutoff and FP64 fallback checks passed.")
 
 
 def check_gram_precision(device):
@@ -517,6 +548,7 @@ def check_cuda_fast_paths():
     finally:
         torch.backends.cudnn.deterministic = deterministic
     check_cuda_gram_syrk()
+    check_ozaki_gram()
     check_cuda_gram_dispatch()
     check_gram_precision("cuda")
     check_cuda_eigh_cache()
@@ -528,6 +560,7 @@ def check_cuda_fast_paths():
     check_cuda_center_jacobian()
     check_periodic_dispatch()
     check_periodic_forward()
+    check_wide_conv()
     check_projected_local_energy_replay()
     check_projected_exchange_replay()
     check_projected_vjp()
@@ -775,6 +808,33 @@ def check_cuda_gram_dispatch():
     print("CUDA Gram dispatch tunes once and agrees with dense FP64 GEMM.")
 
 
+def check_wide_conv():
+    import torch
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+    from quantax_torch.nn import _periodic_cuda as pc
+
+    with torch.no_grad():
+        for channels in (16, 32, 64):
+            _, state = _system(Config(L=10, depth=4, channels=channels), True)
+            net = state.ansatz[0]
+            spins = torch.randint(0, 2, (7 * state.nsymm, 100), device=state.device, dtype=torch.int8) * 2 - 1
+            count = torch.tensor(5, device=state.device, dtype=torch.int32)
+            with patch.object(pc, "_WIDE_64", False):
+                expected = pc.res_sum_forward(net, spins, local_energy=True)
+                counted = pc.res_sum_forward(net, spins)
+                tail = pc.res_sum_forward(net, spins[:13])
+            with patch.object(pc, "_WIDE_64", True):
+                actual = pc.res_sum_forward(net, spins, local_energy=True)
+                torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+                torch.testing.assert_close(pc.res_sum_forward(net, spins[:13]), tail, rtol=0, atol=0)
+                for start in (0, 2, 5):
+                    active = (5 - start) * state.nsymm
+                    actual = pc.counted_res_sum_forward(net, spins, count, start, state.nsymm)
+                    torch.testing.assert_close(actual[:active], counted[:active], rtol=0, atol=0)
+                    assert torch.count_nonzero(actual[active:]) == 0
+
+
 def check_periodic_forward():
     import torch
     import quantax_torch as qtx
@@ -1010,6 +1070,55 @@ def check_projected_vjp():
     print("Projected periodic VJP agrees with generic autodiff and the MinSR update.")
 
 
+def check_streamed_jacobian():
+    import torch
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+    from quantax_torch.optimizer import minsr
+    from quantax_torch.sampler import Samples
+
+    hamiltonian, state = _system(Config(L=4, depth=6, channels=8, device="cpu", max_parallel=64), True)
+    spins = torch.as_tensor(configurations())
+    samples = Samples(spins, state(spins), torch.linspace(0.1, 1.9, len(spins)))
+    opt = minsr.MinSR(state, hamiltonian, jacobian_batch=3, host_jacobian_cache=False)
+    widths = tuple(sum(p.numel() for p in group.parameters() if p.requires_grad)
+                   for group in opt._layers[0][1])
+    plan = minsr.DeviceJacobianPlan(3, widths, 509, 509, (), stream=True)
+    with torch.no_grad():
+        rhs = opt.get_Ebar(samples)
+        reference = opt._step_with_retry(samples, rhs)
+        gram = opt.get_Tmat(samples)
+        opt._planned_cache = minsr._JacobianCachePlan(len(spins), "device-blocked", 0, plan)
+        torch.testing.assert_close(opt.get_Tmat(samples, _device_plan=plan), gram, rtol=1e-11, atol=1e-11)
+        torch.testing.assert_close(opt._step_with_retry(samples, rhs), reference, rtol=1e-8, atol=1e-9)
+    # Exercise CUDA retry policy on CPU without allocating device memory.
+    initial = replace(opt._planned_cache, retain_before=1, device_plan=replace(
+        plan, raw_columns=max(widths), saved_inputs=(0,), stream=False))
+    opt._planned_cache = initial
+    seen = []
+
+    def simulate(batch, energy):
+        assert batch is samples and energy is rhs
+        cache = opt._planned_cache
+        if cache.cache == "host":
+            return reference
+        seen.append((cache.retain_before, cache.device_plan.raw_columns,
+                     cache.device_plan.stream, cache.device_plan.batch))
+        opt._solve_oom = cache.retain_before == 1
+        raise torch.cuda.OutOfMemoryError("Simulated CUDA OOM")
+
+    with (patch.object(state, "device", torch.device("cuda")), patch.object(torch.cuda, "empty_cache"),
+          patch.object(opt, "_step_from_energy", side_effect=simulate), patch.object(opt._logger, "warning")):
+        with np.testing.assert_raises(torch.cuda.OutOfMemoryError):
+            opt._step_with_retry(samples, rhs)
+        assert opt._planned_cache is initial
+        assert seen == [(1, max(widths), False, 3), (0, max(widths), False, 3), (0, 1018, False, 3),
+                        (0, 509, False, 3), (0, 509, True, 3), (0, 509, True, 1)]
+        opt.host_jacobian_cache = True
+        assert opt._step_with_retry(samples, rhs) is reference and opt._planned_cache.cache == "host"
+    print("Streaming Jacobian tiles agree with a weighted two-pass update.")
+
+
 def check_derivative_cache():
     import torch
     import quantax_torch as qtx
@@ -1080,7 +1189,7 @@ def check_derivative_cache():
             assert batch is samples
             if opt._planned_cache.cache == "normalized":
                 raise torch.cuda.OutOfMemoryError("Simulated allocation failure with a planned GPU cache")
-            assert opt._planned_cache.cache == "host"
+            assert opt._planned_cache.cache is None
             return get_Tmat(batch, **kwargs)
 
         with patch.object(opt, "get_Tmat", side_effect=fail_with_planned_cache) as attempts:
@@ -1124,13 +1233,53 @@ def check_derivative_cache():
         torch.testing.assert_close(actual_gram, expected_gram, rtol=0, atol=0)
         torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-10)
 
+        streamed = replace(sliced, raw_columns=columns, saved_inputs=(), stream=True)
+        torch.testing.assert_close(opt.get_Tmat(samples, _device_plan=streamed), expected_gram, rtol=0, atol=0)
+        # Force both column reduction and streaming before allowing the VJP.
+        def require_streaming(batch, **kwargs):
+            assert batch is samples and not kwargs.get("_host_cache")
+            if not kwargs["_device_plan"].stream:
+                raise torch.cuda.OutOfMemoryError("Simulated GPU tile allocation failure")
+            return get_Tmat(batch, **kwargs)
+
+        with (patch.object(opt, "host_jacobian_cache", False),
+              patch.object(opt, "get_Tmat", side_effect=require_streaming) as attempts):
+            actual = opt._step_with_retry(samples, rhs)
+            assert attempts.call_count == 3 and opt._planned_cache.device_plan == streamed
+            torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-10)
+
     estimate = dict(samples=10000, batch=1000, widths=(185280, 221568, 221568, 221568, 221504),
-                    columns=26843, host_columns=26843, feature_bytes=16 * 100 * 64 * 4,
+                    columns=26843, host_columns=26843, feature_bytes=np.int32(16 * 100 * 64 * 4),
                     save_features=False)
     assert plan_device_jacobian(**estimate, budget=20 * 2**30).raw_columns == 53686
     assert plan_device_jacobian(**estimate, budget=19 * 2**30).raw_columns == 26843
-    assert plan_device_jacobian(**estimate, budget=16 * 2**30) is None
+    assert plan_device_jacobian(**estimate, budget=16 * 2**30).stream
+    assert plan_device_jacobian(**estimate, budget=6 * 2**30) is None
     print("GPU column slicing preserves the host Gram tile order and fits the planned budget.")
+
+
+def check_ozaki_gram():
+    """Check the optional packaged library without requiring it on all hosts."""
+    import torch
+    from examples_torch.run_pipeline import Config
+    from examples_torch.workflows import _system
+    from quantax_torch.optimizer import MinSR
+
+    hamiltonian, state = _system(Config(depth=4, channels=16), False)
+    opt = MinSR(state, hamiltonian, ozaki_cublas="auto")
+    if opt.ozaki_cublas is None:
+        print("Ozaki Gram check skipped: packaged cuBLAS unavailable.")
+        return
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        block = torch.randn(512, 4096, device="cuda", dtype=torch.float64)
+        original = torch.randn(512, 512, device="cuda", dtype=torch.float64)
+        result = original.clone()
+        opt._ozaki_gram.add_lower_(result, block)
+        expected = original + (block @ block.mT).tril()
+    torch.cuda.current_stream().wait_stream(stream)
+    torch.testing.assert_close(result, expected, rtol=2e-13, atol=1e-11)
+    print(f"Ozaki Gram agrees with FP64 GEMM on a non-default stream: {opt.ozaki_cublas}")
 
 
 def check_cuda_gram_syrk():

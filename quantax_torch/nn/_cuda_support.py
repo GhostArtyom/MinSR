@@ -1,6 +1,7 @@
 """CUDA architecture and runtime checks for optional kernels."""
 
 import os
+import sys
 from importlib.util import find_spec
 from shutil import which
 
@@ -16,7 +17,21 @@ def cuda_capability(device):
 def triton_runtime_issue():
     if find_spec("triton") is None:
         return "Triton is unavailable"
-    compiler = which(os.environ["CC"]) if "CC" in os.environ else which("gcc") or which("clang")
+    if "CC" in os.environ:
+        compiler = which(os.environ["CC"])
+    elif sys.platform == "win32":
+        # triton-windows can compile its launcher without a compiler on PATH.
+        try:
+            from triton.runtime.build import get_cc
+        except ImportError:
+            compiler = which("cl") or which("gcc") or which("clang")
+        else:
+            try:
+                compiler = get_cc()
+            except RuntimeError:
+                compiler = None
+    else:
+        compiler = which("gcc") or which("clang")
     return None if compiler else "C compiler is unavailable"
 
 

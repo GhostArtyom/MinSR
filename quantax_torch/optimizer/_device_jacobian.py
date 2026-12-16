@@ -14,13 +14,15 @@ class DeviceJacobianPlan:
     columns: int
     raw_columns: int
     saved_inputs: tuple[int, ...]
+    stream: bool = False
 
     @property
     def sliced(self):
-        return self.raw_columns < max(self.widths)
+        return self.stream or self.raw_columns < max(self.widths)
 
 
 def plan_device_jacobian(*, samples, batch, widths, columns, host_columns, feature_bytes, budget, save_features):
+    feature_bytes = int(feature_bytes)
     widest = max(widths)
     gram = samples**2 * 8
     tile = samples * min(widest, columns) * 8
@@ -43,6 +45,12 @@ def plan_device_jacobian(*, samples, batch, widths, columns, host_columns, featu
             width = tiles * host_columns
             if width < widest and fixed + samples * width * 4 <= budget:
                 return DeviceJacobianPlan(batch, widths, host_columns, width, (0, len(widths) - 1))
+        # Keep only the upstream cotangents across sample batches. The FP64
+        # Gram scratch doubles as the column buffer and dies before the solve.
+        streamed = gram + feature_block + tile + derivative + max(gram, 512 * 2**20)
+        if max(streamed, 6 * gram) <= budget:
+            width = min(widest, host_columns)
+            return DeviceJacobianPlan(batch, widths, width, width, (), stream=True)
         return None
 
     # The first group's input has a single channel. Save other checkpoints
@@ -65,7 +73,7 @@ def _restore_input(state, spins, prefix, batch):
     return torch.cat(features) if len(features) > 1 else features[0]
 
 
-def device_jacobian_blocks(optimizer, spins, plan):
+def device_jacobian_blocks(optimizer, spins, plan, scratch):
     state = optimizer.state
     prefix, groups, _ = optimizer._layers[0]
     forward_batch = max(1, state.max_parallel // state.nsymm)
@@ -75,7 +83,7 @@ def device_jacobian_blocks(optimizer, spins, plan):
         batches.append((chunk, {index: inputs[0][index] for index in plan.saved_inputs}, real[0]))
         del inputs, real
 
-    workspace = spins.new_empty((len(spins) * plan.raw_columns,), dtype=torch.float32)
+    workspace = scratch if plan.stream else spins.new_empty((len(spins) * plan.raw_columns,), dtype=torch.float32)
     if plan.sliced:
         yield from _sliced_blocks(optimizer, batches, groups, prefix, forward_batch, workspace, plan)
         return
@@ -119,7 +127,7 @@ def _sliced_blocks(optimizer, batches, groups, prefix, forward_batch, workspace,
     for index in reversed(range(len(groups))):
         group = groups[index]
         restore = Sequential([prefix, *groups[:index]]) if index not in plan.saved_inputs else None
-        features = [
+        features = None if plan.stream else [
             inputs.pop(index) if restore is None else _restore_input(optimizer.state, chunk, restore, forward_batch)
             for chunk, inputs, _ in batches
         ]
@@ -129,7 +137,9 @@ def _sliced_blocks(optimizer, batches, groups, prefix, forward_batch, workspace,
             selected, skip = _selected_convolutions(group, first, stop)
             jacobian = workspace[:count * width].view(count, width)
             offset = 0
-            for slot, ((chunk, inputs, cotangent), x) in enumerate(zip(batches, features, strict=True)):
+            for slot, (chunk, inputs, cotangent) in enumerate(batches):
+                x = (_restore_input(optimizer.state, chunk, restore, forward_batch)
+                     if features is None else features[slot])
                 # Only the last pass sends the cotangent to the preceding group.
                 raw, upstream, _ = optimizer._block_vjp(group, x, cotangent, None, index > 0 and first == 0,
                                                          selected=selected)
@@ -137,7 +147,8 @@ def _sliced_blocks(optimizer, batches, groups, prefix, forward_batch, workspace,
                 offset += len(chunk)
                 if first == 0:
                     batches[slot] = (chunk, inputs, upstream)
-                    features[slot] = None
+                    if features is not None:
+                        features[slot] = None
                 del raw, cotangent, upstream, x
             for tile in reversed(jacobian.split(plan.columns, dim=1)):
                 yield index, tile

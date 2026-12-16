@@ -45,6 +45,8 @@ class Config:
     projected_exchange_graph: bool = True  # Replay compacted CUDA exchange proposals.
     ordinary_periodic_conv: bool = True  # For supported CUDA shapes; does not change the backward pass.
     jacobian_batch: int | None = None
+    host_jacobian_cache: bool = True
+    experimental_lanczos: bool = False
     seed: int = 2347
     device: str = "cuda"
     output_dir: Path = ROOT / "runs"
@@ -119,6 +121,8 @@ class Config:
             raise ValueError("attention_blocks is only available for ConvTransformer.")
         if self.jacobian_batch is not None and self.jacobian_batch < 1:
             raise ValueError("jacobian_batch must be positive.")
+        if self.experimental_lanczos and (self.diagnostics or self.nsamples not in (1000, 10000)):
+            raise ValueError("Experimental Lanczos requires 1000 or 10000 samples and diagnostics off.")
         if self.projected_forward_batch is not None and self.projected_forward_batch < 1:
             raise ValueError("projected_forward_batch must be positive.")
         if self.local_energy_forward_batch is not None and not 1 <= self.local_energy_forward_batch <= self.max_parallel:
@@ -243,6 +247,10 @@ def add_sampling_options(parser):
 
 
 def add_training_options(parser, defaults=Config()):
+    parser.add_argument("--experimental-lanczos", action="store_true", default=defaults.experimental_lanczos,
+                        help="Benchmark adaptive FP64 Lanczos with fallback to the full eigensolver.")
+    parser.add_argument("--host-jacobian-cache", action=argparse.BooleanOptionalAction,
+                        default=defaults.host_jacobian_cache, help="Allow CPU Jacobian storage as a last resort.")
     parser.add_argument("--reweight", dest="training_reweight", type=float, choices=(1.0, 2.0),
                         default=defaults.training_reweight, help="Sampling exponent during training.")
     add_gram_options(parser, defaults)
