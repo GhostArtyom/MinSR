@@ -19,6 +19,23 @@ from .sum_nets import ResBlock
 
 # Select before graph capture. The wider tile is not faster on every GPU.
 _WIDE_64 = os.environ.get("MINSR_WIDE_CONV") == "1"
+_LUT_CONV = os.environ.get("MINSR_LUT_CONV", "auto")
+_offset_tables = {}
+
+
+def _periodic_offsets(device):
+    # Only indices are int8: a displacement on 100 sites is in [-99, 99].
+    # Keep the storage alive for captured graphs. Never copy from the host
+    # during capture if the caller skipped the usual warmup.
+    table = _offset_tables.get(device)
+    if table is None:
+        with torch.cuda.device(device):
+            if torch.cuda.is_current_stream_capturing():
+                return None
+            offsets = [((site // 10 + dy) % 10) * 10 + (site % 10 + dx) % 10 - site
+                       for dy in (-1, 0, 1) for dx in (-1, 0, 1) for site in range(100)]
+            table = _offset_tables.setdefault(device, torch.tensor(offsets, dtype=torch.int8, device=device))
+    return table
 
 
 @triton.jit
@@ -54,7 +71,7 @@ def _active_inputs(COUNT, start, ORBIT: tl.constexpr):
 
 
 @triton.jit(do_not_specialize=["start", "npositions"])
-def _periodic_conv(X, W, B, Y, RES, Y_NEXT, next_scale, COUNT, start, npositions,
+def _periodic_conv(X, W, B, Y, RES, Y_NEXT, next_scale, COUNT, start, npositions, LUT,
                    ORBIT: tl.constexpr, H: tl.constexpr, WIDE: tl.constexpr,
                    C: tl.constexpr, KH: tl.constexpr, KW: tl.constexpr,
                    TOP: tl.constexpr, LEFT: tl.constexpr, BN: tl.constexpr,
@@ -74,7 +91,13 @@ def _periodic_conv(X, W, B, Y, RES, Y_NEXT, next_scale, COUNT, start, npositions
         tiles: tl.constexpr = (C + 15) // 16
         valid_out = out < C if C % BN else tl.full((BN,), True, tl.int1)
         acc = tl.full((BM, BN), 0, tl.float32)
-        if BM == 128:
+        if LUT is not None:
+            offset = site % 100
+            for tap in tl.range(9, loop_unroll_factor=1):
+                pos = (site + tl.load(LUT + tap * 100 + offset).to(tl.int32)) * C
+                for tile in tl.range(tiles, loop_unroll_factor=1):
+                    acc = _conv_channels(X, W, acc, pos, out, tap, tile, site < npositions, valid_out, C)
+        elif BM == 128:
             # Centered 3x3 only. Offsets wrap once, even at a lattice boundary.
             for tap in tl.range(9, loop_unroll_factor=1):
                 dy = tap // 3 - 1
@@ -215,11 +238,15 @@ def _convolve(conv, x, *, relu=False, residual=None, next_denominator=None, acti
     bn = min(64, max(16, triton.next_power_of_2(channels)))
     unroll = (not active[2] and (height, width, channels, kh, kw, top, left) == (10, 10, 16, 3, 3, 1, 1)
               and _unroll_3x3_device(x.device))
-    wide = _WIDE_64 and (height, width, channels, kh, kw, top, left) == (10, 10, 64, 3, 3, 1, 1)
+    centered = (height, width, kh, kw, top, left) == (10, 10, 3, 3, 1, 1)
+    use_lut = (channels == 64 and _LUT_CONV != "0" and not _WIDE_64
+               or channels in (16, 32) and _LUT_CONV == "1")
+    lut = _periodic_offsets(x.device) if centered and use_lut else None
+    wide = centered and channels == 64 and (lut is not None or _WIDE_64)
     bm = 128 if wide else 64
     _periodic_conv[(triton.cdiv(npositions, bm), triton.cdiv(channels, bn))](
         features, weights, conv.bias, result, skip, prepared, next_scale,
-        *active[:2], npositions, active[2], height, width, channels,
+        *active[:2], npositions, lut, active[2], height, width, channels,
         kh, kw, top, left, bn, conv.bias is not None, relu,
         0 if residual is None else residual.shape[1], prepared is not None, unroll, bm,
         num_warps=4 if unroll or wide else 2, **({"num_stages": 2} if wide else {}),

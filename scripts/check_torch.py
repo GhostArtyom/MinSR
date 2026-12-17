@@ -820,19 +820,28 @@ def check_wide_conv():
             net = state.ansatz[0]
             spins = torch.randint(0, 2, (7 * state.nsymm, 100), device=state.device, dtype=torch.int8) * 2 - 1
             count = torch.tensor(5, device=state.device, dtype=torch.int32)
-            with patch.object(pc, "_WIDE_64", False):
+            with patch.object(pc, "_WIDE_64", False), patch.object(pc, "_LUT_CONV", "0"):
                 expected = pc.res_sum_forward(net, spins, local_energy=True)
                 counted = pc.res_sum_forward(net, spins)
                 tail = pc.res_sum_forward(net, spins[:13])
-            with patch.object(pc, "_WIDE_64", True):
-                actual = pc.res_sum_forward(net, spins, local_energy=True)
-                torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-                torch.testing.assert_close(pc.res_sum_forward(net, spins[:13]), tail, rtol=0, atol=0)
-                for start in (0, 2, 5):
-                    active = (5 - start) * state.nsymm
-                    actual = pc.counted_res_sum_forward(net, spins, count, start, state.nsymm)
-                    torch.testing.assert_close(actual[:active], counted[:active], rtol=0, atol=0)
-                    assert torch.count_nonzero(actual[active:]) == 0
+            for wide, mode in ((True, "0"), (False, "auto"), (False, "1")):
+                with (patch.object(pc, "_WIDE_64", wide), patch.object(pc, "_LUT_CONV", mode),
+                      patch.object(pc, "_periodic_offsets", wraps=pc._periodic_offsets) as lookup):
+                    _check_periodic_variant(pc, net, spins, count, state.nsymm, expected, counted, tail)
+                    assert lookup.called == (mode == "1" or (mode == "auto" and channels == 64))
+
+
+def _check_periodic_variant(pc, net, spins, count, orbit, expected, counted, tail):
+    import torch
+
+    actual = pc.res_sum_forward(net, spins, local_energy=True)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(pc.res_sum_forward(net, spins[:13]), tail, rtol=0, atol=0)
+    for start in (0, 2, 5):
+        active = (5 - start) * orbit
+        actual = pc.counted_res_sum_forward(net, spins, count, start, orbit)
+        torch.testing.assert_close(actual[:active], counted[:active], rtol=0, atol=0)
+        assert torch.count_nonzero(actual[active:]) == 0
 
 
 def check_periodic_forward():

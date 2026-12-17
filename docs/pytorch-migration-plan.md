@@ -129,6 +129,7 @@ PyTorch 固定权重测量在热化结束后保存 `thermalized.pt`，包含全�
 | `projected_forward_batch` | 按展开后的对称轨道成员设置采样前向批量，受 `max_parallel` 限制。压缩采样按完整轨道向下取整。CUDA ResNet 默认用 4096。 |
 | `local_energy_forward_batch` | 单独设置局域能量前向批量，按轨道成员计，须为轨道大小的整数倍且至多为 `max_parallel`。Transformer 启用局域能量重放时，自动批量至多为 512。 |
 | `projected_periodic_conv` / `ordinary_periodic_conv` | 分别控制对称阶段和普通训练中 ResNet、卷积 Transformer 的专用周期卷积前向。注意力融合独立分派。 |
+| `MINSR_LUT_CONV` (环境变量) | 10 × 10 格点上的居中 3 × 3 CUDA 周期卷积默认仅 64 通道查表。设为 `1` 同时启用 16、32 通道，设为 `0` 关闭。64 通道下 `MINSR_WIDE_CONV=1` 优先选择不查表的宽分块版本。见[实现说明](implementation-improvements.md)。 |
 | `projected_local_energy_graph` | 控制对称训练、测量及两种 Transformer 普通训练中的局域能量 CUDA Graph 重放，也覆盖内置 $A_1$ 的 ResNet 普通训练。 |
 | `projected_exchange_graph` | 控制 ResNet 和卷积 Transformer 在对称训练、测量中的采样 CUDA Graph 重放，也控制内置 $A_1$ 的 ResNet 普通训练的整批前向重放。 |
 | `eigh_backend` | 训练进程的 CUDA 线性代数后端偏好。省略或传入 `default` 时采用 PyTorch 默认分派，`cusolver` 和 `magma` 分别优先使用 cuSOLVER 和 MAGMA。日志显示当前偏好。大型 FP64 求解在可用显存偏低时可释放空闲缓存，显式选择 MAGMA 时跳过这一步。 |
