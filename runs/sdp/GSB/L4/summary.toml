@@ -1,0 +1,11 @@
+method = "wang"
+L = 4
+J2 = 0.5
+seconds = 213.934903438
+J1 = 1.0
+mosek = "10.0.46"
+numerical_spin_per_site = -0.5328414556925659
+degree = 4
+sectors = [1393, 1328, 1328, 1328]
+numerical_pauli_total = -34.10185316432422
+peak_rss_bytes = 3699273728

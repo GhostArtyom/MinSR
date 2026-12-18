@@ -16,6 +16,7 @@ import numpy as np
 
 from . import certificate
 from .moment import Model
+from .solver_log import log, objectives
 
 
 def solve(config, output, tol=1e-7, solver="MOSEK"):
@@ -98,7 +99,7 @@ def main():
         config["directions"] = data["directions"]
     root.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix=f"local-L{config['L']}-", dir=root))
-    print(f"Output: {output.resolve()}", flush=True)
+    log(f"Output: {output.resolve()}")
     # Sample independently even when a native solver holds the interpreter lock.
     monitor = subprocess.Popen([sys.executable, "-m", "sdp.memory", str(os.getpid()), output / "memory.csv"])
     try:
@@ -106,7 +107,9 @@ def main():
             if monitor.poll() is not None:
                 raise RuntimeError("Could not start memory sampling")
             time.sleep(0.01)
-        print(json.dumps(solve(config, output, tol, solver), indent=2))
+        result = solve(config, output, tol, solver)
+        print(json.dumps(result, indent=2))
+        objectives(result['primal'], result['dual'])
     finally:
         monitor.terminate()
         monitor.wait()

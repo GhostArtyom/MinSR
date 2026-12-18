@@ -263,7 +263,7 @@ requires-dist = [
     { name = "joblib", specifier = "==1.2.0" },
     { name = "juliapkg", marker = "extra == 'sdp'", specifier = ">=0.1.17,<0.2" },
     { name = "matplotlib", specifier = "==3.8.3" },
-    { name = "mosek", marker = "extra == 'sdp'", specifier = "==11.2.9" },
+    { name = "mosek", marker = "extra == 'sdp'", specifier = "==11.2.12" },
     { name = "numba", specifier = "==0.59.0" },
     { name = "numexpr", specifier = "==2.8.7" },
     { name = "numpy", specifier = "==1.26.3" },
@@ -277,13 +277,13 @@ provides-extras = ["sdp"]
 
 [[package]]
 name = "mosek"
-version = "11.2.9"
+version = "11.2.12"
 source = { registry = "https://mirrors.sustech.edu.cn/pypi/web/simple" }
 dependencies = [
     { name = "numpy" },
 ]
 wheels = [
-    { url = "https://mirrors.sustech.edu.cn/pypi/web/packages/9f/fc/1f73bdbe7b8611c511e4d0efeaac8fb7412989f8bf218e1a6bd74bb97c73/mosek-11.2.9-cp39-abi3-manylinux2014_x86_64.whl", hash = "sha256:1e17d0fa51ff7f5fd97ba05eba2ed82d9b03e9b02ddb9d9ff3b4a3b4ef338d7a" },
+    { url = "https://mirrors.sustech.edu.cn/pypi/web/packages/69/1d/65ded44de8ae40c8f746ad1b083b5cc16ee61256a14b87ae4b417017e430/mosek-11.2.12-cp39-abi3-manylinux2014_x86_64.whl", hash = "sha256:3f04166e4bdb233ae21e2ec85c7055654e76e17a8a15b9f0ab980d4d9b837375" },
 ]
 
 [[package]]

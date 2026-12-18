@@ -1,0 +1,78 @@
+Assembling wang L=4 J2=0.5 degree=4 sectors=[1393, 1328, 1328, 1328] at 2026-12-15T23:41:19.548
+SDP size: n = 698, m = 1104
+Open file 'runs/diagnostics/sdp/wang-L4-20261215_234117-7gQDAl/partial-gsb.task.gz'
+Writing started.
+Writing terminated. Time: 0.14
+Saved runs/diagnostics/sdp/wang-L4-20261215_234117-7gQDAl/gsb.task.gz at 2026-12-15T23:43:57.183
+Problem
+  Name                   :
+  Objective sense        : maximize
+  Type                   : CONIC (conic optimization problem)
+  Constraints            : 1104
+  Affine conic cons.     : 0
+  Disjunctive cons.      : 0
+  Cones                  : 0
+  Scalar variables       : 1
+  Matrix variables       : 16
+  Integer variables      : 0
+
+Optimizer started.
+Presolve started.
+Linear dependency checker started.
+Linear dependency checker terminated.
+Eliminator started.
+Freed constraints in eliminator : 0
+Eliminator terminated.
+Eliminator - tries                  : 1                 time                   : 0.00
+Lin. dep.  - tries                  : 1                 time                   : 0.00
+Lin. dep.  - number                 : 0
+Presolve terminated. Time: 0.00
+GP based matrix reordering started.
+GP based matrix reordering terminated.
+Problem
+  Name                   :
+  Objective sense        : maximize
+  Type                   : CONIC (conic optimization problem)
+  Constraints            : 1104
+  Affine conic cons.     : 0
+  Disjunctive cons.      : 0
+  Cones                  : 0
+  Scalar variables       : 1
+  Matrix variables       : 16
+  Integer variables      : 0
+
+Optimizer  - threads                : 16
+Optimizer  - solved problem         : the primal
+Optimizer  - Constraints            : 1104
+Optimizer  - Cones                  : 1
+Optimizer  - Scalar variables       : 2                 conic                  : 2
+Optimizer  - Semi-definite variables: 16                scalarized             : 3620979
+Factor     - setup time             : 0.80              dense det. time        : 0.00
+Factor     - ML order time          : 0.00              GP order time          : 0.00
+Factor     - nonzeros before factor : 4.72e+05          after factor           : 4.72e+05
+Factor     - dense dim.             : 0                 flops                  : 2.95e+11
+ITE PFEAS    DFEAS    GFEAS    PRSTATUS   POBJ              DOBJ              MU       TIME
+0   2.7e+03  1.0e+00  1.0e+00  0.00e+00   0.000000000e+00   0.000000000e+00   1.0e+00  2.23
+1   2.2e+02  8.1e-02  2.6e-02  8.82e-01   1.743730894e-02   -4.242495332e-05  8.1e-02  4.90
+2   2.5e+00  9.5e-04  3.1e-05  1.01e+00   -1.689619291e-03  -1.769816763e-03  9.5e-04  7.48
+3   5.2e-01  1.9e-04  2.9e-06  1.00e+00   -1.200625611e-01  -1.200784051e-01  1.9e-04  10.01
+4   2.1e-01  7.7e-05  7.2e-07  1.00e+00   -2.797486484e-01  -2.797531190e-01  7.7e-05  12.54
+5   1.3e-01  4.7e-05  3.5e-07  1.00e+00   -3.745583787e-01  -3.745612701e-01  4.7e-05  15.06
+6   6.4e-02  2.4e-05  1.2e-07  1.00e+00   -4.494986694e-01  -4.494999005e-01  2.4e-05  17.64
+7   2.3e-02  8.7e-06  2.7e-08  1.00e+00   -5.007236788e-01  -5.007239774e-01  8.7e-06  20.24
+8   7.9e-03  2.9e-06  5.3e-09  1.00e+00   -5.237255945e-01  -5.237256466e-01  2.9e-06  22.78
+9   4.1e-03  1.5e-06  1.9e-09  1.00e+00   -5.283483663e-01  -5.283483940e-01  1.5e-06  25.30
+10  1.8e-03  6.7e-07  5.8e-10  1.00e+00   -5.308444133e-01  -5.308444360e-01  6.7e-07  27.83
+11  7.0e-04  2.6e-07  1.4e-10  1.00e+00   -5.320716341e-01  -5.320716454e-01  2.6e-07  30.42
+12  3.4e-04  1.3e-07  4.8e-11  1.00e+00   -5.324633741e-01  -5.324633804e-01  1.3e-07  33.04
+13  5.5e-05  2.0e-08  3.1e-12  1.00e+00   -5.327757007e-01  -5.327757016e-01  2.0e-08  35.69
+14  1.3e-05  4.8e-09  3.5e-13  1.00e+00   -5.328255862e-01  -5.328255864e-01  4.8e-09  39.38
+15  2.5e-06  9.5e-10  3.0e-14  1.00e+00   -5.328382613e-01  -5.328382613e-01  9.2e-10  43.48
+16  4.5e-07  3.2e-10  2.3e-15  1.00e+00   -5.328408412e-01  -5.328408412e-01  1.7e-10  47.53
+17  8.6e-08  9.9e-10  1.6e-16  1.00e+00   -5.328413566e-01  -5.328413566e-01  2.8e-11  51.57
+18  7.7e-09  3.0e-08  3.4e-18  1.00e+00   -5.328414557e-01  -5.328414557e-01  2.2e-12  55.85
+Optimizer terminated. Time: 56.00
+
+MOSEK: Mosek.MSK_RES_OK, Mosek.MSK_SOL_STA_OPTIMAL
+JuMP: OPTIMAL
+optimum = -0.5328414556925659

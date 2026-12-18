@@ -1,0 +1,111 @@
+Sector 0: 8257 rows, 130 translation orbits
+Relative products: 20/130, moments=1322
+Relative products: 40/130, moments=3748
+Relative products: 60/130, moments=3781
+Relative products: 80/130, moments=4096
+Relative products: 100/130, moments=4677
+Relative products: 120/130, moments=7158
+Relative products: 130/130, moments=7158
+Sector 1: 7104 rows, 111 translation orbits
+Relative products: 20/111, moments=8184
+Relative products: 40/111, moments=8594
+Relative products: 60/111, moments=9697
+Relative products: 80/111, moments=11957
+Relative products: 100/111, moments=14370
+Relative products: 111/111, moments=16186
+Block 1: k=(0,0) n=130 nnz=150037
+Block 2: k=(1,0) n=129 nnz=173439
+Block 3: k=(1,1) n=129 nnz=165507
+Block 4: k=(2,0) n=129 nnz=148521
+Block 5: k=(2,1) n=129 nnz=170877
+Block 6: k=(2,2) n=129 nnz=132264
+Block 7: k=(3,0) n=129 nnz=173439
+Block 8: k=(3,1) n=129 nnz=161043
+Block 9: k=(3,2) n=129 nnz=170877
+Block 10: k=(3,3) n=129 nnz=165507
+Block 11: k=(4,0) n=129 nnz=101895
+Block 12: k=(4,1) n=129 nnz=169869
+Block 13: k=(4,2) n=129 nnz=145509
+Block 14: k=(4,3) n=129 nnz=169869
+Block 15: k=(4,4) n=129 nnz=97269
+Block 16: k=(0,0) n=111 nnz=135145
+Block 17: k=(1,0) n=111 nnz=196942
+Block 18: k=(1,1) n=111 nnz=186641
+Block 19: k=(2,0) n=111 nnz=164326
+Block 20: k=(2,1) n=111 nnz=196358
+Block 21: k=(2,2) n=111 nnz=146230
+Block 22: k=(3,0) n=111 nnz=196942
+Block 23: k=(3,1) n=111 nnz=183397
+Block 24: k=(3,2) n=111 nnz=196358
+Block 25: k=(3,3) n=111 nnz=186641
+Block 26: k=(4,0) n=111 nnz=114281
+Block 27: k=(4,1) n=111 nnz=196380
+Block 28: k=(4,2) n=111 nnz=163796
+Block 29: k=(4,3) n=111 nnz=196380
+Block 30: k=(4,4) n=111 nnz=114685
+Mode=default
+MOSEK (11, 2, 12), tolerances=[1e-08, 1e-08, 1e-08, 1000.0], blocks=[130, 129, 129, 129, 129, 129, 129, 129, 129, 129, 129, 129, 129, 129, 129, 111, 111, 111, 111, 111, 111, 111, 111, 111, 111, 111, 111, 111, 111, 111]
+Open file 'runs/diagnostics/sdp/extra14-TNj7ny/L8-baseline-default/partial-fourier.task.gz'
+Writing started.
+Writing terminated. Time: 0.35
+Saved runs/diagnostics/sdp/extra14-TNj7ny/L8-baseline-default/fourier.task.gz sha256=6f6fcb437e5900262a7f5a7baa32ac92e378c666fd4c8c6f05af4ebd52ed0acf
+Problem
+  Name                   :
+  Objective sense        : minimize
+  Type                   : CONIC (conic optimization problem)
+  Constraints            : 16185
+  Affine conic cons.     : 0
+  Disjunctive cons.      : 0
+  Cones                  : 0
+  Scalar variables       : 0
+  Matrix variables       : 30 (scalarized: 219145)
+  Integer variables      : 0
+
+Optimizer started.
+Presolve started.
+Linear dependency checker started.
+Linear dependency checker terminated.
+Eliminator started.
+Freed constraints in eliminator : 0
+Eliminator terminated.
+Eliminator - tries                  : 1                 time                   : 0.00
+Lin. dep.  - tries                  : 1                 time                   : 0.00
+Lin. dep.  - primal attempts        : 1                 successes              : 1
+Lin. dep.  - dual attempts          : 0                 successes              : 0
+Lin. dep.  - primal deps.           : 0                 dual deps.             : 0
+Presolve terminated. Time: 0.01
+Optimizer  - threads                : 28
+Optimizer  - solved problem         : the primal
+Optimizer  - Constraints            : 16185
+Optimizer  - Cones                  : 0
+Optimizer  - Scalar variables       : 0                 conic                  : 0
+Optimizer  - Semi-definite variables: 30                scalarized             : 219145
+Factor     - setup time             : 6.27
+Factor     - dense det. time        : 0.00              GP order time          : 0.01
+Factor     - nonzeros before factor : 8.68e+07          after factor           : 8.68e+07
+Factor     - dense dim.             : 0                 flops                  : 6.50e+11
+ITE PFEAS    DFEAS    GFEAS    PRSTATUS   POBJ              DOBJ              MU       TIME
+0   7.2e+01  2.2e-16  3.6e+03  0.00e+00   3.601000000e+03   0.000000000e+00   1.0e+00  6.76
+1   1.5e-01  4.4e-16  3.6e-01  1.00e+00   7.710426586e+00   2.722313504e-04   2.1e-03  12.40
+2   3.0e-02  5.1e-15  3.0e-02  1.00e+00   1.564584873e+00   7.456743681e-02   4.1e-04  16.48
+3   2.1e-02  5.4e-15  1.8e-02  9.92e-01   1.238660785e+00   1.947440103e-01   2.9e-04  20.43
+4   1.8e-02  5.8e-15  1.5e-02  9.91e-01   1.149127236e+00   2.269608563e-01   2.5e-04  24.40
+5   1.2e-02  1.6e-14  7.4e-03  9.78e-01   9.356659090e-01   3.468582965e-01   1.6e-04  28.51
+6   4.5e-03  3.8e-14  1.8e-03  9.84e-01   6.819826264e-01   4.519441126e-01   6.2e-05  32.65
+7   1.3e-03  1.6e-14  2.6e-04  9.82e-01   5.648522463e-01   4.982532321e-01   1.8e-05  36.81
+8   6.6e-04  2.1e-14  9.9e-05  9.84e-01   5.401823086e-01   5.056010683e-01   9.2e-06  40.76
+9   1.6e-04  3.7e-14  1.2e-05  9.87e-01   5.195685837e-01   5.109099368e-01   2.3e-06  45.12
+10  2.7e-05  8.1e-14  8.4e-07  9.86e-01   5.138595006e-01   5.124333814e-01   3.7e-07  49.74
+11  1.9e-05  1.0e-12  5.2e-07  9.70e-01   5.135829500e-01   5.125493919e-01   2.7e-07  54.51
+12  2.8e-06  2.2e-11  2.8e-08  9.77e-01   5.129368804e-01   5.127868976e-01   3.8e-08  59.32
+13  4.4e-07  2.2e-10  1.8e-09  9.86e-01   5.128570325e-01   5.128327301e-01   6.2e-09  63.43
+14  6.2e-08  1.6e-09  1.0e-10  9.98e-01   5.128430174e-01   5.128395865e-01   8.7e-10  67.45
+15  8.5e-09  3.9e-09  5.0e-12  9.97e-01   5.128412207e-01   5.128407539e-01   1.2e-10  71.72
+16  1.1e-09  2.1e-08  2.3e-13  1.00e+00   5.128409579e-01   5.128408983e-01   1.5e-11  75.77
+17  8.9e-10  5.6e-08  1.7e-13  1.00e+00   5.128409511e-01   5.128409024e-01   1.2e-11  80.56
+18  8.9e-10  5.6e-08  1.7e-13  1.00e+00   5.128409511e-01   5.128409024e-01   1.2e-11  85.47
+19  8.9e-10  5.6e-08  1.7e-13  1.00e+00   5.128409511e-01   5.128409024e-01   1.2e-11  90.24
+Optimizer terminated. Time: 95.63
+
+Termination=rescode.trm_stall, solution=solsta.optimal, optimal=True
+Numerical = -0.5128409510983213

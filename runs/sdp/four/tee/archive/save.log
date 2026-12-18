@@ -1,0 +1,13 @@
+2026-12-18 05:25:40,027 links=1665 differences=1068 bonds=2963
+2026-12-18 05:25:44,860 2S=0 sizes=[32, 24, 32, 44] elapsed=6.05
+2026-12-18 05:25:55,679 2S=2 sizes=[72, 84, 72, 69] elapsed=16.87
+2026-12-18 05:26:05,970 2S=4 sizes=[66, 64, 66, 79] elapsed=27.16
+2026-12-18 05:26:07,601 2S=6 sizes=[36, 44, 36, 38] elapsed=28.79
+2026-12-18 05:26:07,993 2S=8 sizes=[12, 12, 12, 18] elapsed=29.19
+2026-12-18 05:26:08,239 2S=10 sizes=[2, 4, 2, 3] elapsed=29.43
+2026-12-18 05:26:08,446 2S=12 sizes=[1] elapsed=29.64
+2026-12-18 05:26:08,475 Open file 'runs/diagnostics/sdp/geo96-xpNS4N/archive/tee/direct.task.gz'
+2026-12-18 05:26:08,476 Writing started.
+2026-12-18 05:26:27,318 Writing terminated. Time: 18.84
+2026-12-18 05:26:27,319 Saved direct.task.gz
+2026-12-18 05:26:33,353 Checked direct.task.gz: {'shape': (3, 4), 'dimensions': {'var': 2733, 'con': 37783, 'barvar': 105, 'afe': 26740, 'acc': 25, 'anz': 25189}, 'bytes': 813578992, 'mosek': (11, 2, 12)}

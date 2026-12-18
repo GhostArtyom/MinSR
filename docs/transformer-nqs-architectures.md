@@ -35,7 +35,7 @@
 
 ### 仓库中的两种 Transformer
 
-![三种网络从自旋构型到波函数振幅的形状变化，卷积 Transformer 展平格点处理后恢复晶格形状](../assets/wavefunction-models.svg)
+![三种网络从自旋构型到波函数振幅的形状变化，卷积 Transformer 展平格点处理后恢复晶格形状](../assets/transformer-nqs/wavefunction-models.svg)
 
 卷积 Transformer 在 ResNet 的两段卷积之间插入一个 Transformer 块。图中 16 × 10 × 10 的卷积特征图改排成 100 × 16 时，只改变数据的排列。每行仍是原来那个格点的 16 个特征，注意力更新后再按原顺序排回方格。单格点 Transformer 直接从每个格点的自旋得到 token。[卷积 Transformer](../quantax_torch/nn/transformer.py#L119) · [单格点嵌入](../quantax_torch/nn/transformer.py#L212)
 
@@ -43,15 +43,15 @@
 
 ### 论文中的两种 ResNet
 
-![仓库中的 ResNet1 用 GELU，ResNet2 用 ReLU，图中展示两者的残差分支与零动量读出](../assets/resnet-blocks.svg)
+![仓库中的 ResNet1 用 GELU，ResNet2 用 ReLU，图中展示两者的残差分支与零动量读出](../assets/transformer-nqs/resnet-blocks.svg)
 
 图画的是仓库里的常规残差块。第一块在首个卷积前只做缩放，扩展通道后把原始自旋广播到所有通道再做残差加法。本文的复现模型采用 ResNet2。[MinSR 论文 Methods](Chen-2024-MinSR/paper.pdf#page=8) · [ResNet1 对应实现](../quantax/nn/prod_nets.py#L38) · [ResNet2 实现](../quantax_torch/nn/sum_nets.py#L27)
 
 #### 卷积怎样读取格点
 
-![卷积从各输入通道取 3 × 3 窗口，图下方比较第一层和中间层的整组权重张量](../assets/convolution-tensors.svg)
+![卷积从各输入通道取 3 × 3 窗口，图下方比较第一层和中间层的整组权重张量](../assets/transformer-nqs/convolution-tensors.svg)
 
-![卷积图分别画出角点和中间格点的第一、第二近邻，右图画出全局注意力的读取范围](../assets/lattice-neighborhood.svg)
+![卷积图分别画出角点和中间格点的第一、第二近邻，右图画出全局注意力的读取范围](../assets/transformer-nqs/lattice-neighborhood.svg)
 
 第 0 行和第 9 行在周期边界上相邻，列方向同理。[周期卷积实现](../quantax_torch/nn/modules.py#L58)
 
@@ -59,19 +59,19 @@
 
 #### 从自旋到 token
 
-![以正负自旋的数值为例，展示每个通道的权重和偏置怎样生成 100 行、32 列的 token 矩阵](../assets/token-embedding.svg)
+![以正负自旋的数值为例，展示每个通道的权重和偏置怎样生成 100 行、32 列的 token 矩阵](../assets/transformer-nqs/token-embedding.svg)
 
 刚嵌入时，自旋相同的格点得到相同的向量。格点之间的位置关系通过注意力的相对位置偏置加入。经过注意力后，自旋相同的两个格点也可能因所处的自旋环境不同而得到不同的特征。[单格点嵌入](../quantax_torch/nn/transformer.py#L212) · [相对位置偏置](#transformer-的结构)
 
 #### 一个头怎样读取其他 token
 
-![同一组 token 投影得到查询、键和值，一个头用格点间的权重混合值向量](../assets/attention-matrices.svg)
+![同一组 token 投影得到查询、键和值，一个头用格点间的权重混合值向量](../assets/transformer-nqs/attention-matrices.svg)
 
 在同一卷积层里，给定输入通道、输出通道和窗口内的位移，卷积核系数就确定了。自注意力用当前构型的特征计算权重，换一张构型，同一对格点之间的权重也可能变。注意力矩阵的一行对应一个查询格点，这一行的权重之和为 1。[周期卷积](../quantax_torch/nn/modules.py#L58) · [注意力计算](../quantax_torch/nn/transformer.py#L86)
 
 #### 4 × 32 Transformer 的块与维数
 
-![Transformer 块分为自注意力和逐点前馈，两组底板分别标出各步骤的数据与权重矩阵](../assets/transformer-block.svg)
+![Transformer 块分为自注意力和逐点前馈，两组底板分别标出各步骤的数据与权重矩阵](../assets/transformer-nqs/transformer-block.svg)
 
 注意力在不同格点之间传递信息，逐点前馈把每个格点收到的信息在通道之间重新组合。同一个块内，逐点前馈的权重由所有格点共用。残差支路在两次更新中都保留更新前的特征，让下一步能同时使用原先的特征和这次的补充。[Transformer 块的前向计算](../quantax_torch/nn/transformer.py#L98)
 

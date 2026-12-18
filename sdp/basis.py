@@ -10,6 +10,12 @@ from .pauli import parity
 def region(L, name):
     if name == "corner":
         points = [(0, 0), (0, 1), (1, 0), (1, 1), (1, 2), (2, 1), (2, 2)]
+    elif name == "notch":
+        points = [p for p in product(range(3), repeat=2) if p != (0, 2)]
+    elif name == "disjoint":
+        if L < 4:
+            raise ValueError("Disjoint plaquettes require L >= 4")
+        points = [(x+d, y+d) for d in (0, 2) for x,y in product(range(2), repeat=2)]
     else:
         h, w = map(int, name.split("x"))
         if not 1 <= h <= L or not 1 <= w <= L:

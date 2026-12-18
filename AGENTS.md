@@ -13,6 +13,11 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 
 ### Writing and Mathematics
 
+- Preserve substantive research analyses in the relevant project document, not only in chat. Integrate the evidence, mathematical reasoning, conclusions and open questions into the existing narrative. Distinguish measured results from proposed explanations.
+
+- In research prose and result tables, refer to the Chen and Heyl paper as MinSR. For two-author citations in prose, use `Baumgratz & Plenio`. For abbreviated citations with three or more authors, use `Wang et al.` rather than `Wang 等`. Preserve author names in formal references, source titles, paths and exact quotations.
+
+- Omit time zone names, abbreviations and UTC offsets in user-facing time reports, including progress updates, heartbeats and estimated completion times, unless the user explicitly requests them. Keep time zones in scheduling settings and raw logs.
 - Use ResNet for the default network in documentation and user-facing explanations. Use concise versioned labels such as `both v2` and `a1 v1` for experimental variants. Preserve the exact spelling of code identifiers, CLI options, paths, and quoted source material.
 - Keep prose paragraphs on one physical line. Leave one space after a bold label ending in punctuation.
 - Prefer table headers without units. State the units in the surrounding text, and prefer halfwidth punctuation and symbols in table headers and cells.
@@ -40,6 +45,7 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 - When starting a run that writes logs, tell the user the log location as soon as it is available. For pipelines, share the console log and report each stage's log when it starts.
 - Load [long-running-experiments](.agents/skills/long-running-experiments/SKILL.md) before launching CPU or GPU experiments expected to take 30 minutes or more in total, run unattended, or require queued handoffs, checkpoints or deadlines. Also load it for monitoring (including short jobs), recovery, deadline changes and result handoffs. Skip ordinary quick checks, static analysis and estimates. If a quick run grows into a long one, adopt it without restarting it.
 - Follow the user's per-task reporting policy. Keep independent plans and their monitors separate; never change another agent's jobs or heartbeats without authorization. Running a job does not authorize delegation, retries or Goal changes. Reporting a result does not resume a paused Goal.
+- When a task needs user review, report it promptly and hold only that task and its dependents. Continue already authorized, independent work in priority order without waiting for a reply. Respect explicit stops, resource limits and shared failure risks.
 - Keep `runs/` ignored by default. When asked to commit results from completed runs, force-add the final checkpoint from each selected training stage in its native format (`.eqx` for JAX, `.pt` for PyTorch), the stage log, and the PDF plots. For completed measurements, include `measurement.log`, `measurement.csv`, `summary.json`, and any PDFs. The input checkpoint belongs in its training archive.
 - Leave launcher logs, PID files, intermediate checkpoints, other CSV/JSON outputs, and smoke or benchmark runs untracked. Add files by explicit path, not the entire run directory.
 

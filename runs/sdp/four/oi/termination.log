@@ -1,0 +1,6 @@
+2026-12-18T03:46:08 START oi solver runs/diagnostics/sdp/geo96-xpNS4N/oi/solver.log
+          Finished with result: oom-kill
+Main processes terminated with: code=killed, status=15/TERM
+               Service runtime: 6min 52.504s
+             CPU time consumed: 1h 22min 41.925s
+                   Memory peak: 99G (swap: 0B)

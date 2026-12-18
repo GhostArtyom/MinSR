@@ -4,6 +4,7 @@ module WangSquare
 using Dates, JuMP, LinearAlgebra, MosekTools, QMBCertify, TOML
 
 include("fourier.jl")
+using .Fourier: SolverLog
 include("gsb_checkpoint.jl")
 
 function checkpoint(task, out, compact)
@@ -16,9 +17,9 @@ function checkpoint(task, out, compact)
     tmp = joinpath(out, "partial-$file")
     Mosek.writedata(task, tmp)
     mv(tmp, path)
-    println("Saved $path at $(now())")
+    SolverLog.line("Saved $path")
     flush(stdout)
-    Mosek.putstreamfunc(task, Mosek.MSK_STREAM_LOG, msg -> (print(msg); flush(stdout)))
+    Mosek.putstreamfunc(task, Mosek.MSK_STREAM_LOG, SolverLog.stream())
 end
 
 const references = Dict(6 => -0.51495867, 8 => -0.51398956, 10 => -0.51462802)
@@ -82,6 +83,7 @@ function main(args)
     println("Solver log: $log")
     println("Memory samples: $memory")
     save_model = task -> checkpoint(task, out, compact)
+    diagnostics = Dict{String,Any}()
     flush(stdout)
     # An external process keeps sampling during native MOSEK calls and Julia GC.
     sampler = joinpath(@__DIR__, "..", "memory.py")
@@ -89,12 +91,12 @@ function main(args)
     result = try
         open(log, "w") do io
             redirect_stdout(io) do
-                println("Assembling $method L=$L J2=$J2 degree=$degree sectors=$sizes at $(now())")
+                SolverLog.line("Assembling $method L=$L J2=$J2 degree=$degree sectors=$sizes")
                 flush(stdout)
                 if compact
                     @timed Fourier.solve(L, degree, supp; before_solve=save_model, extra=extra, corner=variant == "corner", J2=J2, witness=witness)
                 else
-                    @timed CheckpointGSB.solve(save_model, supp, [1.5, 0.75], L, degree; lattice="square", extra=true, QUIET=false)
+                    @timed CheckpointGSB.solve(save_model, supp, [1.5, 0.75], L, degree; diagnostics, lattice="square", extra=true, QUIET=false)
                 end
             end
         end
@@ -103,14 +105,12 @@ function main(args)
         wait(watcher)
         isfile(memory) || @warn "No memory samples recorded"
     end
-    # GSB 0.1.0 prints non-optimal status but still returns the objective.
-    occursin("termination status:", read(log, String)) && error("Non-optimal solve: see $log")
     e = compact ? result.value["numerical_spin_per_site"] : first(result.value)
     isfinite(e) || error("Non-finite objective")
     summary = Dict{String,Any}("method"=>method, "L"=>L, "J1"=>1.0, "J2"=>J2, "degree"=>degree,
         "sectors"=>sizes, "numerical_spin_per_site"=>e, "numerical_pauli_total"=>4*L^2*e,
         "seconds"=>result.time, "peak_rss_bytes"=>Int(Sys.maxrss()), "mosek"=>join(Mosek.getversion(), "."))
-    compact && merge!(summary, result.value)
+    merge!(summary, compact ? result.value : diagnostics)
     target = variant == "table-ix" ? table_ix : references
     if haskey(target, L) && variant in ("baseline", "witness", "table-ix")
         summary["reference"] = target[L]

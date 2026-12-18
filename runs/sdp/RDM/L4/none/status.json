@@ -1,0 +1,43 @@
+{
+  "variant": "baseline",
+  "blocks": [
+    85,
+    78,
+    78,
+    84,
+    78,
+    84,
+    78,
+    78,
+    78,
+    78,
+    78,
+    78
+  ],
+  "moments": 1103,
+  "L": 4,
+  "mode": "default",
+  "builder": "11.2.12",
+  "assembly_seconds": 0.02322692101006396,
+  "task_sha256": "e995a0083711c175e3a4e7ec610bf81b3e433e18d016a2606284ffef5fe87424",
+  "mosek": "11.2.12",
+  "threads": 28,
+  "tolerances": [
+    1e-08,
+    1e-08,
+    1e-08,
+    1000.0
+  ],
+  "return_code": "rescode.ok",
+  "normal_termination": true,
+  "seconds": 0.590212775990949,
+  "optimal": true,
+  "solution_defined": true,
+  "status": "solsta.optimal",
+  "numerical_spin_per_site": -0.5328414702633767,
+  "moment_primal": -0.5328414607470601,
+  "gap": 9.516316623603416e-09,
+  "sos_violation": 9.566915795808026e-10,
+  "moment_violation": 5.810477654577539e-09,
+  "solver_peak_rss_bytes": 553127936
+}

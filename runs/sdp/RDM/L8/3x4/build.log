@@ -1,0 +1,45 @@
+Sector 0: 8257 rows, 130 translation orbits
+Relative products: 20/130, moments=1322
+Relative products: 40/130, moments=3748
+Relative products: 60/130, moments=3781
+Relative products: 80/130, moments=4096
+Relative products: 100/130, moments=4677
+Relative products: 120/130, moments=7158
+Relative products: 130/130, moments=7158
+Sector 1: 7104 rows, 111 translation orbits
+Relative products: 20/111, moments=8184
+Relative products: 40/111, moments=8594
+Relative products: 60/111, moments=9697
+Relative products: 80/111, moments=11957
+Relative products: 100/111, moments=14370
+Relative products: 111/111, moments=16186
+Block 1: k=(0,0) n=130 nnz=150037
+Block 2: k=(1,0) n=129 nnz=173439
+Block 3: k=(1,1) n=129 nnz=165507
+Block 4: k=(2,0) n=129 nnz=148521
+Block 5: k=(2,1) n=129 nnz=170877
+Block 6: k=(2,2) n=129 nnz=132264
+Block 7: k=(3,0) n=129 nnz=173439
+Block 8: k=(3,1) n=129 nnz=161043
+Block 9: k=(3,2) n=129 nnz=170877
+Block 10: k=(3,3) n=129 nnz=165507
+Block 11: k=(4,0) n=129 nnz=101895
+Block 12: k=(4,1) n=129 nnz=169869
+Block 13: k=(4,2) n=129 nnz=145509
+Block 14: k=(4,3) n=129 nnz=169869
+Block 15: k=(4,4) n=129 nnz=97269
+Block 16: k=(0,0) n=111 nnz=135145
+Block 17: k=(1,0) n=111 nnz=196942
+Block 18: k=(1,1) n=111 nnz=186641
+Block 19: k=(2,0) n=111 nnz=164326
+Block 20: k=(2,1) n=111 nnz=196358
+Block 21: k=(2,2) n=111 nnz=146230
+Block 22: k=(3,0) n=111 nnz=196942
+Block 23: k=(3,1) n=111 nnz=183397
+Block 24: k=(3,2) n=111 nnz=196358
+Block 25: k=(3,3) n=111 nnz=186641
+Block 26: k=(4,0) n=111 nnz=114281
+Block 27: k=(4,1) n=111 nnz=196380
+Block 28: k=(4,2) n=111 nnz=163796
+Block 29: k=(4,3) n=111 nnz=196380
+Block 30: k=(4,4) n=111 nnz=114685

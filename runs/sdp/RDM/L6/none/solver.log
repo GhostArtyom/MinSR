@@ -1,0 +1,95 @@
+Sector 0: 4321 rows, 115 translation orbits
+Relative products: 20/115, moments=292
+Relative products: 40/115, moments=1075
+Relative products: 60/115, moments=1101
+Relative products: 80/115, moments=1313
+Relative products: 100/115, moments=2451
+Relative products: 115/115, moments=2563
+Sector 1: 3780 rows, 98 translation orbits
+Relative products: 20/98, moments=2563
+Relative products: 40/98, moments=2603
+Relative products: 60/98, moments=4057
+Relative products: 80/98, moments=5006
+Relative products: 98/98, moments=5839
+Block 1: k=(0,0) n=115 nnz=55969
+Block 2: k=(1,0) n=108 nnz=62295
+Block 3: k=(1,1) n=108 nnz=64125
+Block 4: k=(2,0) n=114 nnz=72213
+Block 5: k=(2,1) n=108 nnz=63159
+Block 6: k=(2,2) n=114 nnz=73212
+Block 7: k=(3,0) n=108 nnz=37914
+Block 8: k=(3,1) n=108 nnz=61377
+Block 9: k=(3,2) n=108 nnz=61137
+Block 10: k=(3,3) n=108 nnz=37533
+Block 11: k=(0,0) n=98 nnz=56641
+Block 12: k=(1,0) n=98 nnz=83347
+Block 13: k=(1,1) n=98 nnz=86195
+Block 14: k=(2,0) n=98 nnz=86483
+Block 15: k=(2,1) n=98 nnz=84615
+Block 16: k=(2,2) n=98 nnz=88388
+Block 17: k=(3,0) n=98 nnz=49945
+Block 18: k=(3,1) n=98 nnz=86181
+Block 19: k=(3,2) n=98 nnz=85403
+Block 20: k=(3,3) n=98 nnz=51053
+Mode=default
+MOSEK (11, 2, 12), tolerances=[1e-08, 1e-08, 1e-08, 1000.0], blocks=[115, 108, 108, 114, 108, 114, 108, 108, 108, 108, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98]
+Open file 'runs/diagnostics/sdp/msk12-eGSrtT/L6-baseline-default/partial-fourier.task.gz'
+Writing started.
+Writing terminated. Time: 0.11
+Saved runs/diagnostics/sdp/msk12-eGSrtT/L6-baseline-default/fourier.task.gz sha256=8b701e48137690987816a0a94b8b4c177cfede051f3ef2a40de2fb086cdae458
+Problem
+  Name                   :
+  Objective sense        : minimize
+  Type                   : CONIC (conic optimization problem)
+  Constraints            : 5838
+  Affine conic cons.     : 0
+  Disjunctive cons.      : 0
+  Cones                  : 0
+  Scalar variables       : 0
+  Matrix variables       : 20 (scalarized: 109492)
+  Integer variables      : 0
+
+Optimizer started.
+Presolve started.
+Linear dependency checker started.
+Linear dependency checker terminated.
+Eliminator started.
+Freed constraints in eliminator : 0
+Eliminator terminated.
+Eliminator - tries                  : 1                 time                   : 0.00
+Lin. dep.  - tries                  : 1                 time                   : 0.00
+Lin. dep.  - primal attempts        : 1                 successes              : 1
+Lin. dep.  - dual attempts          : 0                 successes              : 0
+Lin. dep.  - primal deps.           : 0                 dual deps.             : 0
+Presolve terminated. Time: 0.00
+Optimizer  - threads                : 28
+Optimizer  - solved problem         : the primal
+Optimizer  - Constraints            : 5838
+Optimizer  - Cones                  : 0
+Optimizer  - Scalar variables       : 0                 conic                  : 0
+Optimizer  - Semi-definite variables: 20                scalarized             : 109492
+Factor     - setup time             : 0.69
+Factor     - dense det. time        : 0.00              GP order time          : 0.00
+Factor     - nonzeros before factor : 1.19e+07          after factor           : 1.19e+07
+Factor     - dense dim.             : 0                 flops                  : 3.84e+10
+ITE PFEAS    DFEAS    GFEAS    PRSTATUS   POBJ              DOBJ              MU       TIME
+0   6.0e+01  2.2e-16  2.1e+03  0.00e+00   2.079000000e+03   0.000000000e+00   1.0e+00  0.82
+1   1.5e-01  4.4e-16  2.5e-01  1.00e+00   5.103242704e+00   4.166938731e-04   2.5e-03  1.32
+2   3.6e-02  5.3e-15  3.1e-02  9.99e-01   1.357255118e+00   9.405213145e-02   6.1e-04  1.75
+3   2.4e-02  4.9e-15  1.6e-02  9.81e-01   1.062389586e+00   2.297912000e-01   4.0e-04  2.13
+4   2.1e-02  6.3e-15  1.3e-02  9.77e-01   9.906431284e-01   2.644909680e-01   3.4e-04  2.53
+5   1.2e-02  7.0e-15  5.9e-03  9.64e-01   8.120699453e-01   3.848829592e-01   2.0e-04  2.94
+6   2.7e-03  1.2e-14  5.9e-04  9.75e-01   5.840396675e-01   4.856965435e-01   4.5e-05  3.47
+7   8.0e-04  2.9e-14  9.4e-05  9.78e-01   5.375045793e-01   5.080354581e-01   1.3e-05  3.92
+8   1.1e-04  1.5e-14  5.2e-06  9.83e-01   5.181442409e-01   5.139172234e-01   1.9e-06  4.42
+9   6.4e-05  2.3e-13  2.3e-06  9.83e-01   5.167506112e-01   5.143585971e-01   1.1e-06  4.80
+10  1.0e-05  4.6e-13  1.5e-07  9.86e-01   5.152302154e-01   5.148511039e-01   1.7e-07  5.25
+11  1.7e-06  7.7e-12  1.0e-08  9.94e-01   5.150018987e-01   5.149385816e-01   2.8e-08  5.69
+12  2.5e-07  4.0e-11  5.9e-10  9.99e-01   5.149654053e-01   5.149561025e-01   4.1e-09  6.13
+13  8.0e-08  2.4e-10  1.1e-10  1.00e+00   5.149611362e-01   5.149581364e-01   1.3e-09  6.56
+14  2.1e-09  9.1e-10  4.3e-13  1.00e+00   5.149591792e-01   5.149591013e-01   3.4e-11  7.04
+15  3.0e-10  1.0e-07  2.6e-14  1.00e+00   5.149591367e-01   5.149591252e-01   5.1e-12  7.52
+Optimizer terminated. Time: 7.52
+
+Termination=rescode.ok, solution=solsta.optimal, optimal=True
+Numerical = -0.5149591366657306

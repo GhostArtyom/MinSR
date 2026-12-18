@@ -1,0 +1,13 @@
+2026-12-18 05:26:37,540 links=1627 differences=1068 bonds=2929
+2026-12-18 05:26:41,802 2S=0 sizes=[32, 24, 32, 44] elapsed=5.56
+2026-12-18 05:26:48,821 2S=2 sizes=[72, 84, 72, 69] elapsed=12.58
+2026-12-18 05:26:55,443 2S=4 sizes=[66, 64, 66, 79] elapsed=19.20
+2026-12-18 05:26:56,900 2S=6 sizes=[36, 44, 36, 38] elapsed=20.66
+2026-12-18 05:26:57,265 2S=8 sizes=[12, 12, 12, 18] elapsed=21.02
+2026-12-18 05:26:57,502 2S=10 sizes=[2, 4, 2, 3] elapsed=21.26
+2026-12-18 05:26:57,701 2S=12 sizes=[1] elapsed=21.46
+2026-12-18 05:26:57,704 Open file 'runs/diagnostics/sdp/geo96-xpNS4N/archive/zigzag/direct.task.gz'
+2026-12-18 05:26:57,704 Writing started.
+2026-12-18 05:27:12,472 Writing terminated. Time: 14.77
+2026-12-18 05:27:12,472 Saved direct.task.gz
+2026-12-18 05:27:19,036 Checked direct.task.gz: {'shape': (3, 4), 'dimensions': {'var': 2695, 'con': 37796, 'barvar': 105, 'afe': 26740, 'acc': 25, 'anz': 24125}, 'bytes': 656276039, 'mosek': (11, 2, 12)}

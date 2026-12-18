@@ -20,7 +20,7 @@ dependencies = [
 sdp = [
     "cvxpy==1.7.5",
     "juliapkg>=0.1.17,<0.2",
-    "mosek==11.2.9",
+    "mosek==11.2.12",
     "scs==3.3.2",
 ]
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .basis import region
 from .pauli import multiply, parity, representative
 
 
@@ -35,7 +36,7 @@ def overlaps(block, size, L, pairs):
         yield real * wr - imag * wi, real * wi + imag * wr
 
 
-def accumulate(group, L, coefficients):
+def accumulate(group, L, coefficients, *, observe=None):
     words = []
     for codes in group["words"]:
         word = tuple(divmod(p, 3) for p in integers(codes))
@@ -62,21 +63,27 @@ def accumulate(group, L, coefficients):
             value = int(phase.real) * r - int(phase.imag) * s
             if value:
                 key = representative(L, word, True)
-                coefficients[key] += value if i == j else 2 * value
+                contribution = value if i == j else 2 * value
+                coefficients[key] += contribution
+                if observe is not None:
+                    observe(words[i], shifted[j], key, contribution)
 
 
-def accumulate_corner(blocks, L, scale, coefficients):
-    """Expand 128 times a positive local operator by recursive Pauli traces."""
-    sites = (0, 1, L, L + 1, L + 2, 2 * L + 1, 2 * L + 2)
+def accumulate_rdm(blocks, L, scale, coefficients, name):
+    """Expand a local positive operator by recursive Pauli traces."""
+    if name not in ('2x2','2x3','corner','2x4','notch','disjoint','3x3'):
+        raise ValueError('Unknown local region')
+    sites = region(L, name)
+    dim = 1 << len(sites)
     if len(blocks) != 2:
-        raise ValueError("expected even and odd corner factors")
-    gram = np.zeros((128, 128), dtype=object)
+        raise ValueError("expected even and odd local factors")
+    gram = np.zeros((dim, dim), dtype=object)
     for p, values in enumerate(blocks):
-        factor = integers(values).reshape(64, 64, order="F")
-        states = [i for i in range(128) if i.bit_count() % 2 == p]
+        factor = integers(values).reshape(dim//2, dim//2, order="F")
+        states = [i for i in range(dim) if i.bit_count() % 2 == p]
         gram[np.ix_(states, states)] = factor @ factor.T
 
-    # The solver uses 128 rho, so the Pauli expansion's 1/128 cancels.
+    # The solver uses dim * rho, so the Pauli expansion's 1/dim cancels.
     # The factors have denominator scale, not scale^2 as for Fourier rows.
     def trace(matrix, depth, word, ny):
         if depth == len(sites):
@@ -94,7 +101,7 @@ def accumulate_corner(blocks, L, scale, coefficients):
     trace(gram, 0, (), 0)
 
 
-def verify(data):
+def expansion(data):
     L, scale = data["L"], data["scale"]
     if type(L) is not int or L < 3 or type(scale) is not int or scale <= 0:
         raise ValueError("invalid lattice or scale")
@@ -104,14 +111,26 @@ def verify(data):
     coeff = defaultdict(int)
     for group in data["groups"]:
         accumulate(group, L, coeff)
-    if "corner" in data:
-        accumulate_corner(data["corner"], L, scale, coeff)
+    if "region" in data or "rdm" in data:
+        accumulate_rdm(data["rdm"], L, scale, coeff, data["region"])
+    elif "corner" in data:
+        accumulate_rdm(data["corner"], L, scale, coeff, "corner")
     constant = Fraction(-coeff.pop((), 0), unit)
     residual = {k: -4 * v for k, v in coeff.items()}
     for site, weight in ((1, 6), (L + 1, 3)):
         key = representative(L, ((0, 0), (site, 0)), True)
         residual[key] = residual.get(key, 0) + weight * unit
-    penalty = Fraction(sum(map(abs, residual.values())), 4 * unit)
+    return constant, residual, 4*unit
+
+
+def verify(data):
+    constant, residual, denominator = expansion(data)
+    if data.get('su2_local') is True:
+        from .rotation import rotation_penalty
+
+        penalty = rotation_penalty(data['L'], residual) / denominator
+    else:
+        penalty = Fraction(sum(map(abs, residual.values())), denominator)
     return constant - penalty, penalty
 
 

@@ -1,0 +1,45 @@
+{
+  "shape": [
+    3,
+    3
+  ],
+  "sizes": [
+    10,
+    10,
+    10,
+    12,
+    10,
+    12,
+    12,
+    14,
+    6,
+    6,
+    6,
+    9,
+    1,
+    2,
+    2,
+    3,
+    1
+  ],
+  "L": 10,
+  "threads": 27,
+  "packed": false,
+  "mosek": [
+    11,
+    2,
+    12
+  ],
+  "return_code": "rescode.trm_stall",
+  "status": "solsta.optimal",
+  "primal": 0.5142166907015674,
+  "dual": 0.5142166444616358,
+  "numerical": -0.5142166907015674,
+  "moment": -0.5142166444616358,
+  "gap": 4.623993155039585e-08,
+  "sos_violation": 1.1248467712832166e-08,
+  "moment_violation": 8.725352884653148e-09,
+  "assembly_seconds": 2.1184293650003383,
+  "solve_seconds": 62.49109158299689,
+  "peak_rss_bytes": 18310979584
+}

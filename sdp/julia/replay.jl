@@ -1,4 +1,5 @@
 using Mosek, TOML
+include("solver_log.jl")
 
 """Re-optimize a saved GSB or Fourier task without rebuilding the Pauli basis."""
 function replay(path, threads, refinement, dual_unscaled)
@@ -18,7 +19,7 @@ function replay(path, threads, refinement, dual_unscaled)
     try
         result = open(log, "w") do io
             maketask() do task
-                putstreamfunc(task, MSK_STREAM_LOG, msg -> (print(io, msg); flush(io)))
+                putstreamfunc(task, MSK_STREAM_LOG, SolverLog.stream(io))
                 readdata(task, path)
                 fourier = basename(path) == "fourier.task.gz"
                 expected = fourier ? MSK_OBJECTIVE_SENSE_MINIMIZE : MSK_OBJECTIVE_SENSE_MAXIMIZE
@@ -29,7 +30,7 @@ function replay(path, threads, refinement, dual_unscaled)
                 end
                 tolerances = [getdouparam(task, p) for p in (MSK_DPAR_INTPNT_CO_TOL_PFEAS,
                     MSK_DPAR_INTPNT_CO_TOL_DFEAS, MSK_DPAR_INTPNT_CO_TOL_REL_GAP)]
-                println(io, "Requested dual/unscaled=$dual_unscaled, PFEAS/DFEAS/REL_GAP=$tolerances")
+                SolverLog.line("Requested dual/unscaled=$dual_unscaled, PFEAS/DFEAS/REL_GAP=$tolerances", io)
                 flush(io)
                 threads > 0 && putintparam(task, MSK_IPAR_NUM_THREADS, threads)
                 if supports_refinement
@@ -39,6 +40,7 @@ function replay(path, threads, refinement, dual_unscaled)
                 started = time_ns()
                 code = optimize(task)
                 data = Dict{String,Any}("source"=>basename(path), "return_code"=>Mosek.tostr(code),
+                    "normal_termination"=>code == MSK_RES_OK, "optimal"=>false,
                     "dual_unscaled_requested"=>dual_unscaled, "tolerances"=>tolerances,
                     "solver_seconds"=>(time_ns()-started)/1e9,
                     "threads_parameter"=>getintparam(task, MSK_IPAR_NUM_THREADS),
@@ -48,6 +50,7 @@ function replay(path, threads, refinement, dual_unscaled)
                 if solutiondef(task, MSK_SOL_ITR)
                     status = getsolsta(task, MSK_SOL_ITR)
                     info = getsolutioninfo(task, MSK_SOL_ITR)
+                    SolverLog.objectives(info, io; fourier)
                     data["status"] = Mosek.tostr(status)
                     data["primal"] = info[1]
                     data["dual"] = info[7]
@@ -55,7 +58,7 @@ function replay(path, threads, refinement, dual_unscaled)
                     data["gap"] = abs(info[1]-info[7])
                     data["primal_violation"] = maximum(info[2:6])
                     data["dual_violation"] = maximum(info[8:end])
-                    data["optimal"] = code == MSK_RES_OK && status == MSK_SOL_STA_OPTIMAL
+                    data["optimal"] = status == MSK_SOL_STA_OPTIMAL && all(isfinite, info)
                 end
                 TOML.print(io, data)
                 data

@@ -1,0 +1,5 @@
+variant = "baseline"
+blocks = [85, 78, 78, 84, 78, 84, 78, 78, 78, 78, 78, 78]
+moments = 1103
+basis = "standard"
+L = 4

@@ -39,7 +39,13 @@ def main(args):
         raise SystemExit(f"Expected Julia {version}, found {found} at {exe}")
 
     if setup:
-        command = ["-e", "using Pkg; Pkg.instantiate(); Pkg.status()"]
+        setup_code = "using Pkg; Pkg.instantiate(); Pkg.status(); using Mosek; println(Mosek.getversion())"
+        if not legacy:
+            import mosek
+
+            expected = mosek.Env.getversion()
+            setup_code += f'; Mosek.getversion() == {expected} || error("Expected MOSEK {expected}; rebuild Mosek.jl with MOSEKBINDIR")'
+        command = ["-e", setup_code]
     elif args[0] == "test":
         command = [str(SCRIPTS / "test_fourier.jl"), *args[1:]]
     elif args[0] == "replay":

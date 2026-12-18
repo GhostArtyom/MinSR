@@ -1,5 +1,6 @@
 """Run the pinned GSB model with a checkpoint at the JuMP/MOSEK boundary."""
 module GSBDiagnostics
+include("solver_log.jl")
 
 using Dates, LinearAlgebra, TOML
 import QMBCertify
@@ -23,7 +24,7 @@ function optimize!(model)
     println("Saved $dest at $(now())")
     Mosek.putintparam(task, Mosek.MSK_IPAR_NUM_THREADS, threads)
     Mosek.putintparam(task, Mosek.MSK_IPAR_INTPNT_MAX_NUM_REFINEMENT_STEPS, 8)
-    Mosek.putstreamfunc(task, Mosek.MSK_STREAM_LOG, msg -> (print(msg); flush(stdout)))
+    Mosek.putstreamfunc(task, Mosek.MSK_STREAM_LOG, SolverLog.stream())
     for p in (Mosek.MSK_DPAR_INTPNT_CO_TOL_PFEAS, Mosek.MSK_DPAR_INTPNT_CO_TOL_DFEAS,
               Mosek.MSK_DPAR_INTPNT_CO_TOL_REL_GAP, Mosek.MSK_DPAR_INTPNT_CO_TOL_NEAR_REL)
         println("$p = $(Mosek.getdouparam(task, p))")
@@ -38,6 +39,7 @@ function optimize!(model)
         "constraints"=>Mosek.getnumcon(task), "blocks"=>Mosek.getnumbarvar(task))
     if Mosek.solutiondef(task, Mosek.MSK_SOL_ITR)
         info = Mosek.getsolutioninfo(task, Mosek.MSK_SOL_ITR)
+        SolverLog.objectives(info)
         result["primal"] = info[1]
         result["dual"] = info[7]
         result["primal_violation"] = maximum(info[2:6])

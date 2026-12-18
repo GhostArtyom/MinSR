@@ -110,6 +110,16 @@ class SquareTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_global(data)
 
+    def test_region_witness(self):
+        # Identity factors produce 2^k I before division by scale^2.
+        for name, k in [('2x2', 4), ('2x3', 6), ('corner', 7), ('2x4', 8),
+                        ('notch', 8), ('disjoint', 8), ('3x3', 9)]:
+            n = 1 << (k-1)
+            factor = np.eye(n, dtype=int).ravel().tolist()
+            data = {'L': 6, 'scale': 16, 'groups': [], 'region': name, 'rdm': [factor]*2}
+            penalty = Fraction(9, 4)
+            self.assertEqual(verify_global(data), (-Fraction(2**k, 256)-penalty, penalty))
+
     def test_real_space_witness(self):
         # Three copies of (X0 + X1 + X4 + X5)^2 / 16 after spin averaging.
         scale = 2**38

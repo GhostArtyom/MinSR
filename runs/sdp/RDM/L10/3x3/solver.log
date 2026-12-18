@@ -1,0 +1,124 @@
+Sector 0: 10801 rows, 109 translation orbits
+Relative products: 20/109, moments=2855
+Relative products: 40/109, moments=6817
+Relative products: 60/109, moments=6866
+Relative products: 80/109, moments=7354
+Relative products: 100/109, moments=8290
+Relative products: 109/109, moments=8398
+Sector 1: 9100 rows, 91 translation orbits
+Relative products: 20/91, moments=11746
+Relative products: 40/91, moments=13501
+Relative products: 60/91, moments=15440
+Relative products: 80/91, moments=19242
+Relative products: 91/91, moments=19346
+Block 1: k=(0,0) n=109 nnz=166702
+Block 2: k=(1,0) n=108 nnz=190242
+Block 3: k=(1,1) n=108 nnz=189702
+Block 4: k=(2,0) n=108 nnz=203232
+Block 5: k=(2,1) n=108 nnz=192381
+Block 6: k=(2,2) n=108 nnz=202608
+Block 7: k=(3,0) n=108 nnz=190242
+Block 8: k=(3,1) n=108 nnz=192618
+Block 9: k=(3,2) n=108 nnz=185781
+Block 10: k=(3,3) n=108 nnz=189702
+Block 11: k=(4,0) n=108 nnz=203232
+Block 12: k=(4,1) n=108 nnz=185781
+Block 13: k=(4,2) n=108 nnz=205356
+Block 14: k=(4,3) n=108 nnz=192381
+Block 15: k=(4,4) n=108 nnz=202608
+Block 16: k=(5,0) n=108 nnz=105951
+Block 17: k=(5,1) n=108 nnz=189069
+Block 18: k=(5,2) n=108 nnz=188901
+Block 19: k=(5,3) n=108 nnz=189069
+Block 20: k=(5,4) n=108 nnz=188901
+Block 21: k=(5,5) n=108 nnz=103461
+Block 22: k=(0,0) n=91 nnz=122899
+Block 23: k=(1,0) n=91 nnz=170970
+Block 24: k=(1,1) n=91 nnz=170772
+Block 25: k=(2,0) n=91 nnz=176790
+Block 26: k=(2,1) n=91 nnz=173022
+Block 27: k=(2,2) n=91 nnz=176196
+Block 28: k=(3,0) n=91 nnz=170970
+Block 29: k=(3,1) n=91 nnz=173433
+Block 30: k=(3,2) n=91 nnz=168297
+Block 31: k=(3,3) n=91 nnz=170772
+Block 32: k=(4,0) n=91 nnz=176790
+Block 33: k=(4,1) n=91 nnz=168297
+Block 34: k=(4,2) n=91 nnz=178851
+Block 35: k=(4,3) n=91 nnz=173022
+Block 36: k=(4,4) n=91 nnz=176196
+Block 37: k=(5,0) n=91 nnz=95828
+Block 38: k=(5,1) n=91 nnz=171169
+Block 39: k=(5,2) n=91 nnz=170819
+Block 40: k=(5,3) n=91 nnz=171169
+Block 41: k=(5,4) n=91 nnz=170819
+Block 42: k=(5,5) n=91 nnz=95659
+Mode=default
+MOSEK (11, 2, 12), tolerances=[1e-08, 1e-08, 1e-08, 1000.0], blocks=[109, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 108, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 91, 256, 256]
+Open file 'runs/diagnostics/sdp/msk12-eGSrtT/L10-3x3-default/partial-fourier.task.gz'
+Writing started.
+Writing terminated. Time: 0.66
+Saved runs/diagnostics/sdp/msk12-eGSrtT/L10-3x3-default/fourier.task.gz sha256=c0b292cd02ecb0e0f92c993a8774fe013798ee696b3e2044c3459529d2965619
+Problem
+  Name                   :
+  Objective sense        : minimize
+  Type                   : CONIC (conic optimization problem)
+  Constraints            : 19846
+  Affine conic cons.     : 0
+  Disjunctive cons.      : 0
+  Cones                  : 0
+  Scalar variables       : 0
+  Matrix variables       : 44 (scalarized: 277413)
+  Integer variables      : 0
+
+Optimizer started.
+Presolve started.
+Linear dependency checker started.
+Linear dependency checker terminated.
+Eliminator started.
+Freed constraints in eliminator : 0
+Eliminator terminated.
+Eliminator - tries                  : 1                 time                   : 0.00
+Lin. dep.  - tries                  : 1                 time                   : 0.00
+Lin. dep.  - primal attempts        : 1                 successes              : 1
+Lin. dep.  - dual attempts          : 0                 successes              : 0
+Lin. dep.  - primal deps.           : 0                 dual deps.             : 0
+Presolve terminated. Time: 0.01
+Optimizer  - threads                : 28
+Optimizer  - solved problem         : the primal
+Optimizer  - Constraints            : 19846
+Optimizer  - Cones                  : 0
+Optimizer  - Scalar variables       : 0                 conic                  : 0
+Optimizer  - Semi-definite variables: 44                scalarized             : 277413
+Factor     - setup time             : 10.82
+Factor     - dense det. time        : 0.00              GP order time          : 0.02
+Factor     - nonzeros before factor : 1.13e+08          after factor           : 1.14e+08
+Factor     - dense dim.             : 0                 flops                  : 9.68e+11
+ITE PFEAS    DFEAS    GFEAS    PRSTATUS   POBJ              DOBJ              MU       TIME
+0   8.4e+01  6.7e-16  4.7e+03  0.00e+00   4.692000000e+03   0.000000000e+00   1.0e+00  11.77
+1   1.4e-01  6.7e-16  3.3e-01  1.00e+00   8.072829808e+00   1.766181438e-04   1.7e-03  20.63
+2   2.4e-02  9.1e-15  2.0e-02  1.00e+00   1.415332635e+00   8.885714074e-02   2.8e-04  28.22
+3   1.2e-02  1.2e-14  7.1e-03  1.00e+00   9.422767849e-01   2.845498770e-01   1.4e-04  35.10
+4   1.0e-02  9.5e-15  5.8e-03  1.01e+00   8.924830147e-01   3.177965744e-01   1.2e-04  41.88
+5   4.2e-03  2.3e-14  1.5e-03  1.00e+00   6.808874200e-01   4.470673533e-01   5.0e-05  48.86
+6   1.4e-03  2.8e-14  2.9e-04  1.00e+00   5.733141458e-01   4.944481000e-01   1.7e-05  56.60
+7   5.4e-04  2.3e-14  7.1e-05  9.89e-01   5.377108791e-01   5.073630605e-01   6.5e-06  63.88
+8   2.6e-04  4.3e-14  2.4e-05  9.89e-01   5.253353322e-01   5.107848702e-01   3.1e-06  70.99
+9   9.1e-05  7.6e-14  5.1e-06  9.88e-01   5.181004492e-01   5.129786970e-01   1.1e-06  77.62
+10  1.7e-05  1.2e-13  4.2e-07  9.88e-01   5.148271173e-01   5.138589931e-01   2.0e-07  85.00
+11  9.7e-06  4.6e-12  1.8e-07  9.67e-01   5.145746711e-01   5.140124441e-01   1.2e-07  91.54
+12  1.5e-06  1.7e-11  1.1e-08  9.77e-01   5.142619145e-01   5.141758274e-01   1.7e-08  99.75
+13  6.4e-07  3.9e-10  3.3e-09  9.77e-01   5.142371955e-01   5.141988600e-01   7.6e-09  106.33
+14  2.7e-07  4.7e-10  9.2e-10  9.85e-01   5.142254448e-01   5.142089504e-01   3.3e-09  112.93
+15  2.7e-08  3.7e-10  2.9e-11  9.91e-01   5.142174800e-01   5.142158639e-01   3.2e-10  120.49
+16  3.9e-09  2.8e-09  1.6e-12  9.94e-01   5.142167904e-01   5.142165551e-01   4.6e-11  127.88
+17  3.5e-09  2.2e-08  1.4e-12  1.00e+00   5.142167782e-01   5.142165667e-01   4.1e-11  136.11
+18  3.1e-09  4.3e-08  1.2e-12  1.00e+00   5.142167670e-01   5.142165774e-01   3.7e-11  144.78
+19  2.5e-09  4.2e-08  8.1e-13  1.00e+00   5.142167468e-01   5.142165968e-01   2.9e-11  152.15
+20  3.8e-10  9.7e-08  4.9e-14  1.00e+00   5.142166820e-01   5.142166590e-01   4.5e-12  159.00
+21  3.8e-10  9.7e-08  4.9e-14  1.00e+00   5.142166820e-01   5.142166590e-01   4.5e-12  166.86
+22  3.8e-10  9.7e-08  4.9e-14  1.00e+00   5.142166820e-01   5.142166590e-01   4.5e-12  175.07
+Optimizer terminated. Time: 185.02
+
+Termination=rescode.trm_stall, solution=solsta.optimal, optimal=True
+Numerical = -0.5142166819522835

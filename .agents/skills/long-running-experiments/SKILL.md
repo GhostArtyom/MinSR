@@ -13,7 +13,7 @@ Read `AGENTS.md`. Confirm scope, resource availability, absolute deadline and ti
 - `lane`: report when a device's batch ends with no worker or successor. Default for continuous GPU sweeps.
 - `queue`: report once all lanes finish. Use for aggregate-only requests.
 
-Preserve existing task-specific instructions. Always escalate confirmed exceptions. A planned dependency wait is not completion.
+Preserve task-specific instructions. Record actual dependencies separately from priority order. On a confirmed exception, report the evidence and decision needed immediately. Hold the affected stage and its dependents for review, but proceed with the next authorized independent stage without waiting for a reply. Before handoff, check shared risks, resources, deadlines and explicit stops. Arrange independent handoffs before unattended runs; read-only monitors only report. A planned dependency wait is not completion.
 
 ## Launch and verification
 

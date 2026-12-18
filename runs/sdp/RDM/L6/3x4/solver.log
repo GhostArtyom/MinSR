@@ -1,0 +1,73 @@
+usage: memory.py [-h] [--resume] pid output
+memory.py: error: argument pid: invalid int value: '$'
+links=2135 differences=1068 bonds=2379
+2S=0 sizes=[32, 24, 32, 44] elapsed=2.20
+2S=2 sizes=[72, 84, 72, 69] elapsed=8.45
+2S=4 sizes=[66, 64, 66, 79] elapsed=14.39
+2S=6 sizes=[36, 44, 36, 38] elapsed=15.76
+2S=8 sizes=[12, 12, 12, 18] elapsed=16.07
+2S=10 sizes=[2, 4, 2, 3] elapsed=16.27
+2S=12 sizes=[1] elapsed=16.44
+Open file 'runs/diagnostics/sdp/direct6-XEAYcS/s12/direct.task.gz'
+Writing started.
+Writing terminated. Time: 15.82
+Saved direct.task.gz
+Problem
+  Name                   :
+  Objective sense        : minimize
+  Type                   : CONIC (conic optimization problem)
+  Constraints            : 5838
+  Affine conic cons.     : 25 (26740 rows)
+  Disjunctive cons.      : 0
+  Cones                  : 0
+  Scalar variables       : 3203
+  Matrix variables       : 20 (scalarized: 109492)
+  Integer variables      : 0
+
+Optimizer started.
+Presolve started.
+Linear dependency checker started.
+Linear dependency checker terminated.
+Eliminator started.
+Freed constraints in eliminator : 0
+Eliminator terminated.
+Eliminator - tries                  : 1                 time                   : 0.00
+Lin. dep.  - tries                  : 1                 time                   : 0.12
+Lin. dep.  - primal attempts        : 1                 successes              : 1
+Lin. dep.  - dual attempts          : 0                 successes              : 0
+Lin. dep.  - primal deps.           : 0                 dual deps.             : 0
+Presolve terminated. Time: 3.56
+Optimizer  - threads                : 27
+Optimizer  - solved problem         : the primal
+Optimizer  - Constraints            : 32578
+Optimizer  - Cones                  : 3
+Optimizer  - Scalar variables       : 3211              conic                  : 3210
+Optimizer  - Semi-definite variables: 42                scalarized             : 136225
+Factor     - setup time             : 19.42
+Factor     - dense det. time        : 3.24              GP order time          : 0.00
+Factor     - nonzeros before factor : 1.28e+08          after factor           : 1.32e+08
+Factor     - dense dim.             : 3205              flops                  : 5.88e+11
+ITE PFEAS    DFEAS    GFEAS    PRSTATUS   POBJ              DOBJ              MU       TIME
+0   6.0e+01  1.0e+00  2.1e+03  0.00e+00   2.079000000e+03   0.000000000e+00   1.0e+00  25.93
+1   7.5e+00  1.2e-01  9.1e+01  1.00e+00   2.588899100e+02   2.677128837e-04   1.2e-01  28.69
+2   2.0e-01  3.3e-03  3.5e-01  1.01e+00   6.727474914e+00   2.550582876e-03   3.3e-03  31.57
+3   4.3e-02  7.1e-04  2.7e-02  1.26e+00   1.302598031e+00   9.860429488e-02   7.1e-04  34.24
+4   1.9e-02  3.1e-04  7.7e-03  1.27e+00   7.320342979e-01   2.429470038e-01   3.1e-04  36.98
+5   1.5e-02  2.4e-04  5.4e-03  1.02e+00   7.127113108e-01   3.255223367e-01   2.4e-04  39.53
+6   1.0e-02  1.7e-04  3.3e-03  9.99e-01   6.609523752e-01   3.875097374e-01   1.7e-04  42.26
+7   3.6e-03  6.0e-05  7.3e-04  9.74e-01   5.715478554e-01   4.719883824e-01   6.0e-05  45.79
+8   2.2e-03  3.6e-05  3.4e-04  9.57e-01   5.489882754e-01   4.884092962e-01   3.6e-05  48.28
+9   5.8e-04  9.6e-06  4.7e-05  9.62e-01   5.222902018e-01   5.059456945e-01   9.6e-06  51.50
+10  3.6e-04  6.0e-06  2.3e-05  9.89e-01   5.181573288e-01   5.079261157e-01   6.0e-06  54.08
+11  5.7e-05  9.5e-07  1.3e-06  9.93e-01   5.123550751e-01   5.107515942e-01   9.5e-07  57.77
+12  3.0e-05  4.9e-07  5.1e-07  1.03e+00   5.119287541e-01   5.111093841e-01   4.9e-07  60.37
+13  4.1e-06  6.8e-08  2.7e-08  1.02e+00   5.115253755e-01   5.114133129e-01   6.8e-08  64.24
+14  1.1e-06  1.9e-08  4.1e-09  1.00e+00   5.114814862e-01   5.114503499e-01   1.9e-08  67.03
+15  3.8e-07  7.2e-09  8.1e-10  1.00e+00   5.114695080e-01   5.114591172e-01   6.3e-09  69.55
+16  2.2e-08  5.4e-09  1.1e-11  1.00e+00   5.114638189e-01   5.114632206e-01   3.7e-10  72.68
+17  3.7e-09  2.7e-08  7.7e-13  1.00e+00   5.114635572e-01   5.114634569e-01   6.1e-11  78.02
+18  7.8e-10  2.9e-07  7.6e-14  1.00e+00   5.114635114e-01   5.114634901e-01   1.3e-11  81.71
+19  1.6e-09  1.5e-06  6.5e-17  1.00e+00   5.114634995e-01   5.114634993e-01   1.4e-13  86.19
+Optimizer terminated. Time: 86.80
+
+{'shape': (3, 4), 'sizes': [32, 24, 32, 44, 72, 84, 72, 69, 66, 64, 66, 79, 36, 44, 36, 38, 12, 12, 12, 18, 2, 4, 2, 3, 1], 'L': 6, 'threads': 27, 'mosek': (11, 2, 12), 'return_code': 'rescode.ok', 'status': 'solsta.optimal', 'numerical': -0.5114634994931775, 'moment': -0.5114634993010616, 'gap': 1.9211587876100111e-10, 'sos_violation': 9.113945987218088e-09, 'moment_violation': 4.151629735779907e-12, 'assembly_seconds': 32.2545587229979, 'solve_seconds': 86.89483061600185, 'peak_rss_bytes': 18232680448}

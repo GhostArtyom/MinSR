@@ -1,10 +1,76 @@
 """Two-dimensional translation reduction of the pinned QMBCertify square word list."""
 module Fourier
+include("solver_log.jl")
 
 using LinearAlgebra, Mosek, QMBCertify, SparseArrays, TOML
 
 const Word = Vector{UInt16}
 const Offset = Tuple{Int,Int}
+
+# Seeds on the infinite square lattice. Each separated-bond family uses one
+# specified separation; the D4 orbit, not an arbitrary orientation, is added.
+const FOUR_SITES = Dict(
+    "plaquette" => [(0,0),(1,0),(0,1),(1,1)],
+    "line4" => [(0,0),(1,0),(2,0),(3,0)],
+    "tee" => [(0,0),(1,0),(2,0),(1,1)],
+    "zigzag" => [(0,0),(1,0),(1,1),(2,1)],
+    "ell" => [(0,0),(0,1),(0,2),(1,2)],
+    "diagonal" => [(0,0),(1,1),(2,2),(3,3)],
+    "diamond" => [(0,1),(1,0),(2,1),(1,2)],
+    "diagbend" => [(0,0),(1,1),(2,2),(3,1)],
+    "parallel" => [(0,0),(1,0),(0,2),(1,2)],
+    "diagpair" => [(0,0),(1,1),(2,-2),(3,-1)],
+    "mixed" => [(0,0),(1,0),(0,2),(1,3)],
+)
+
+function four_shapes(basis)
+    names = basis == "oi" ? ("plaquette", "line4") :
+            basis == "all5" ? ("plaquette", "line4", "tee", "zigzag", "ell") : (basis,)
+    shapes = Set{NTuple{4,Offset}}()
+    for name in names, sx in (-1,1), sy in (-1,1), flip in (false,true)
+        points = [flip ? (sx*y,sy*x) : (sx*x,sy*y) for (x,y) in FOUR_SITES[name]]
+        a, b = minimum(first,points), minimum(last,points)
+        push!(shapes, Tuple(sort([(x-a,y-b) for (x,y) in points])))
+    end
+    return sort!(collect(shapes))
+end
+
+function global_basis(L, degree, label; extra=true, basis="standard")
+    standard(d) = QMBCertify.split_basis(L, d, label; lattice="square", extra=extra)
+    basis == "standard" && return standard(degree)
+    L == 10 && degree == 3 && extra || error("Extensions require the L=10 standard basis")
+    basis == "plaquette" && return standard(4)
+    words = standard(3)
+    if basis == "line4"
+        axes = unique([mod1.(w, 3) for w in standard(4) if length(w) == 4])
+        for a in axes, (x,y) in ((1,0),(0,1))
+            seed = UInt16[3*(slabel(1+x*i,1+y*i; L=L)-1)+a[i+1] for i in 0:3]
+            for i in 0:L-1, j in 0:L-1
+                push!(words, transform(seed, L, (i,j)))
+            end
+        end
+    elseif haskey(FOUR_SITES,basis) || basis in ("oi", "all5")
+        axes = unique([mod1.(w, 3) for w in standard(4) if length(w) == 4])
+        for points in four_shapes(basis), a in axes
+            seed = UInt16[3*(slabel(1+x,1+y; L=L)-1)+a[i] for (i,(x,y)) in enumerate(points)]
+            for r in 0:L-1, s in 0:L-1
+                push!(words, transform(seed, L, (r,s)))
+            end
+        end
+    elseif basis == "radius4"
+        axes = unique([mod1.(w, 3) for w in words if length(w) == 2])
+        for a in axes, x in 0:4, y in -4:4
+            max(x,abs(y)) == 4 && (x > 0 || y > 0) || continue
+            seed = UInt16[a[1], 3*(slabel(1+x,1+y; L=L)-1)+a[2]]
+            for i in 0:L-1, j in 0:L-1
+                push!(words, transform(seed, L, (i,j)))
+            end
+        end
+    else
+        error("Unknown basis: $basis")
+    end
+    return words
+end
 
 function transform(word, L, shift, sign=1)
     out = Word()
@@ -69,7 +135,7 @@ function products(orbits, L, ids)
             end
         end
         if j % 20 == 0 || j == n
-            println("Relative products: $j/$n, moments=$(length(ids))")
+            SolverLog.line("Relative products: $j/$n, moments=$(length(ids))")
             flush(stdout)
         end
     end
@@ -142,14 +208,29 @@ function add_block(task, blockid, n, block)
     end
 end
 
-function corner_blocks(L, ids)
-    # 128 rho_R for two plaquettes sharing one spin. Pauli strings with
+function region_points(name)
+    rectangle(h,w) = [(x,y) for x in 1:h for y in 1:w]
+    name == "2x2" && return rectangle(2,2)
+    name == "2x3" && return rectangle(2,3)
+    name == "2x4" && return rectangle(2,4)
+    name == "corner" && return filter(p -> p != (1,3) && p != (3,1), rectangle(3,3))
+    name == "notch" && return filter(!=((1,3)), rectangle(3,3))
+    name == "disjoint" && return vcat(rectangle(2,2), [(x+2,y+2) for (x,y) in rectangle(2,2)])
+    name == "3x3" && return rectangle(3,3)
+    error("Unknown region $name")
+end
+
+function corner_blocks(L, ids, name="corner")
+    # 2^k rho_R for k sites. Pauli strings with
     # even X,Y,Z counts preserve Z parity and have real matrix elements.
-    sites = [slabel(x,y; L=L) for (x,y) in ((1,1),(1,2),(2,1),(2,2),(2,3),(3,2),(3,3))]
+    sites = [slabel(x,y; L=L) for (x,y) in region_points(name)]
+    k = length(sites)
+    n = 1 << (k-1)
+    @assert allunique(sites)
     positions = [Int32[], Int32[]]
     columns = [Int32[], Int32[]]
     values = [Float64[], Float64[]]
-    for axes in Iterators.product(ntuple(_ -> 0:3, 7)...)
+    for axes in Iterators.product(ntuple(_ -> 0:3, k)...)
         any(a -> isodd(count(==(a), axes)), 1:3) && continue
         word = UInt16[3*(sites[i]-1)+a for (i,a) in enumerate(axes) if a != 0]
         reduced, sign = QMBCertify.reduce!(word; L=L, lattice="square")
@@ -157,21 +238,21 @@ function corner_blocks(L, ids)
         col = get!(ids, reduced, length(ids)+1)
         flip = sum(1 << (i-1) for (i,a) in enumerate(axes) if a in (1,2); init=0)
         phase = sum(1 << (i-1) for (i,a) in enumerate(axes) if a in (2,3); init=0)
-        for src in 0:127
+        for src in 0:2n-1
             dst = src ⊻ flip
             dst < src && continue
             p = 1 + isodd(count_ones(src))
-            push!(positions[p], 1 + (dst >> 1) + 64*(src >> 1))
+            push!(positions[p], 1 + (dst >> 1) + n*(src >> 1))
             push!(columns[p], col)
             push!(values[p], (-1)^(count_ones(src & phase) + count(==(2), axes)÷2))
         end
     end
-    return [dropzeros!(sparse(positions[p], columns[p], values[p], 64^2, length(ids))) for p in 1:2]
+    return [dropzeros!(sparse(positions[p], columns[p], values[p], n^2, length(ids))) for p in 1:2]
 end
 
 # Save a sum of squares in the *original* Pauli coordinates. The verifier
 # treats these rounded factors as arbitrary integers, not as exact eigenvectors.
-function export_witness(path, L, sectors, corner, read_gram)
+function export_witness(path, L, sectors, corner, read_gram; region=corner ? "corner" : "baseline", su2_local=false)
     function encode(p)
         x, y = QMBCertify.location(cld(Int(p), 3)) .- 1
         return 3*(x*L+y) + mod(Int(p)-1, 3)
@@ -205,23 +286,26 @@ function export_witness(path, L, sectors, corner, read_gram)
         push!(groups, Dict("words"=>[Int[encode(p) for p in w] for w in o.reps], "blocks"=>blocks))
     end
     data = Dict{String,Any}("L"=>L, "scale"=>scale, "groups"=>groups)
-    if corner
-        data["corner"] = [quantize(gram_root(id+p, 64)) for p in 1:2]
+    su2_local && (data["su2_local"] = true)
+    if region != "baseline"
+        n = 1 << (length(region_points(region))-1)
+        data["region"] = region
+        data["rdm"] = [quantize(gram_root(id+p, n)) for p in 1:2]
     end
     open(io -> TOML.print(io, data), path, "w")
 end
 
-function prepare(L, degree, supp; extra=true, corner=false, J2=0.5)
-    ids = Dict{Word,Int32}(Word() => 1)
+function prepare(L, degree, supp; extra=true, basis="standard", corner=false, J2=0.5, region=corner ? "corner" : "baseline",
+                 ids=Dict{Word,Int32}(Word() => 1))
     # The three nontrivial sign sectors differ only by cyclic axis relabeling.
     sectors = map(0:1) do label
-        words = QMBCertify.split_basis(L, degree, label; lattice="square", extra=extra)
+        words = global_basis(L, degree, label; extra, basis)
         o = orbits(words, L)
-        println("Sector $label: $(length(words)) rows, $(length(o.reps)) translation orbits")
+        SolverLog.line("Sector $label: $(length(words)) rows, $(length(o.reps)) translation orbits")
         flush(stdout)
         (o, products(o, L, ids))
     end
-    rdms = corner ? corner_blocks(L, ids) : ()
+    rdms = region == "baseline" ? () : corner_blocks(L, ids, region)
     rhs = zeros(length(ids)-1)
     rhs[ids[supp[1]]-1] = 1.5
     rhs[ids[supp[2]]-1] = 1.5 * J2
@@ -234,12 +318,13 @@ function foreach_block(emit, L, sectors, rdms, moments)
         n, block = coefficients(o, terms, L, (x,y), moments)
         push!(sizes, n)
         emit(length(sizes), n, block)
-        println("Block $(length(sizes)): k=($x,$y) n=$n nnz=$(nnz(block))")
+        SolverLog.line("Block $(length(sizes)): k=($x,$y) n=$n nnz=$(nnz(block))")
         flush(stdout)
     end
     for block in rdms
-        push!(sizes, 64)
-        emit(length(sizes), 64, block)
+        n = isqrt(size(block, 1))
+        push!(sizes, n)
+        emit(length(sizes), n, block)
     end
     return sizes
 end
@@ -250,7 +335,7 @@ function solve(L, degree, supp; before_solve, extra=true, corner=false, J2=0.5, 
     # For M(y)=M0+sum(y_j Mj), the SOS dual is max -<M0,Z>
     # subject to <Mj,Z>=c_j and Z >= 0. MOSEK minimizes <M0,Z> here.
     return maketask() do task
-        putstreamfunc(task, MSK_STREAM_LOG, msg -> (print(msg); flush(stdout)))
+        putstreamfunc(task, MSK_STREAM_LOG, SolverLog.stream())
         appendcons(task, length(rhs))
         putconboundslice(task, 1, length(rhs)+1, fill(MSK_BK_FX, length(rhs)), rhs, rhs)
         sizes = foreach_block(L, sectors, rdms, length(rhs)+1) do id, n, block
@@ -264,13 +349,15 @@ function solve(L, degree, supp; before_solve, extra=true, corner=false, J2=0.5, 
         solutiondef(task, MSK_SOL_ITR) || error("No interior-point solution: $termination")
         status = getsolsta(task, MSK_SOL_ITR)
         info = getsolutioninfo(task, MSK_SOL_ITR)
-        optimal = code == MSK_RES_OK && status == MSK_SOL_STA_OPTIMAL && all(isfinite, info)
+        optimal = status == MSK_SOL_STA_OPTIMAL && all(isfinite, info)
         state = Mosek.tostr(status)
-        println("Termination=$termination, solution=$state, optimal=$optimal, numerical=$(-info[1])")
+        SolverLog.line("Termination=$termination, solution=$state, optimal=$optimal, numerical=$(-info[1])")
+        SolverLog.objectives(info; fourier=true)
         witness === nothing && !optimal && error("MOSEK returned $termination, $state")
         witness === nothing || export_witness(witness, L, sectors, corner,
             (id, n) -> getbarxj(task, MSK_SOL_ITR, id))
         Dict("return_code" => termination, "status" => state, "optimal" => optimal,
+             "normal_termination" => code == MSK_RES_OK, "primal" => info[1], "dual" => info[7],
              "numerical_spin_per_site" => -info[1], "moment_primal" => -info[7],
              "gap" => info[1]-info[7], "sos_violation" => maximum(info[2:6]),
              "moment_violation" => maximum(info[8:end]), "blocks" => sizes,
