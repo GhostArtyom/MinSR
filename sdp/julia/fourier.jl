@@ -23,9 +23,20 @@ const FOUR_SITES = Dict(
     "mixed" => [(0,0),(1,0),(0,2),(1,3)],
 )
 
+const FOUR_COMBINATIONS = Dict(
+    "oi" => ("plaquette", "line4"),
+    "ot" => ("plaquette", "tee"),
+    "it" => ("line4", "tee"),
+    "oit" => ("plaquette", "line4", "tee"),
+    "oil" => ("plaquette", "line4", "ell"),
+    "otl" => ("plaquette", "tee", "ell"),
+    "itl" => ("line4", "tee", "ell"),
+    "oitl" => ("plaquette", "line4", "tee", "ell"),
+    "all5" => ("plaquette", "line4", "tee", "zigzag", "ell"),
+)
+
 function four_shapes(basis)
-    names = basis == "oi" ? ("plaquette", "line4") :
-            basis == "all5" ? ("plaquette", "line4", "tee", "zigzag", "ell") : (basis,)
+    names = get(FOUR_COMBINATIONS, basis, (basis,))
     shapes = Set{NTuple{4,Offset}}()
     for name in names, sx in (-1,1), sy in (-1,1), flip in (false,true)
         points = [flip ? (sx*y,sy*x) : (sx*x,sy*y) for (x,y) in FOUR_SITES[name]]
@@ -37,10 +48,123 @@ end
 
 function global_basis(L, degree, label; extra=true, basis="standard")
     standard(d) = QMBCertify.split_basis(L, d, label; lattice="square", extra=extra)
+    if first(split(basis, ':')) == "interaction"
+        words = filter(standard(2)) do w
+            length(w) < 2 && return true
+            p, q = [QMBCertify.location(cld(Int(i), 3)) for i in w]
+            all(d -> min(abs(d), L-abs(d)) <= 1, p .- q)
+        end
+        @assert length(words) == (label == 0 ? 1+12L^2 : 9L^2)
+        basis == "interaction" && return words
+        # Each suffix encodes a single Pauli row by zero-based site*3+axis.
+        # Complete its space-group orbit and the six axis permutations.
+        for codes in split(basis, ':')[2:end]
+            sites = [divrem(p,3) for p in parse.(Int,split(codes,','))]
+            @assert all(x -> 0 <= x[1] < L^2, sites) && allunique(first.(sites))
+            for a in 0:2, b in 0:2
+                a == b && continue
+                perm = (a,b,3-a-b)
+                mask = foldl(xor, (1 << perm[t+1] for (_,t) in sites); init=0)
+                mask in (label,7-label) || continue
+                for sx in (-1,1), sy in (-1,1), flip in (false,true)
+                    seed = Word()
+                    for (i,t) in sites
+                        x,y = divrem(i,L)
+                        u,v = flip ? (y,x) : (x,y)
+                        push!(seed, 3*(slabel(1+sx*u,1+sy*v;L=L)-1)+1+perm[t+1])
+                    end
+                    for i in 0:L-1, j in 0:L-1
+                        push!(words,transform(seed,L,(i,j)))
+                    end
+                end
+            end
+        end
+        sort!.(words)
+        return unique!(words)
+    end
     basis == "standard" && return standard(degree)
     L == 10 && degree == 3 && extra || error("Extensions require the L=10 standard basis")
+    if basis in ("manhattan4", "manhattan4-paths", "manhattan5", "manhattan5-paths", "axis4", "axis4-paths")
+        manhattan = startswith(basis, "manhattan")
+        radius = startswith(basis, "manhattan5") ? 5 : 4
+        pair_basis = radius == 5 ? "oit-pairs" : "oit-axis4"
+        pairs = filter(global_basis(L, degree, label; basis=pair_basis)) do w
+            length(w) == 2 || return false
+            manhattan || return true
+            p, q = [QMBCertify.location(cld(Int(i), 3)) for i in w]
+            sum(d -> min(abs(d), L-abs(d)), p .- q) <= radius
+        end
+        neighbors = !manhattan ? 52 : radius == 5 ? 58 : 40
+        @assert length(pairs) == (L^2 * neighbors ÷ 2) * (label == 0 ? 3 : 2)
+        source = endswith(basis, "-paths") ? "paths7" : "standard"
+        words = global_basis(L, degree, label; basis=source)
+        return append!(filter(w -> length(w) != 2, words), pairs)
+    end
+    if basis in ("manhattan3", "manhattan3-paths", "square5", "square5-paths")
+        source = endswith(basis, "-paths") ? "paths7" : "standard"
+        square = startswith(basis, "square5")
+        return filter(global_basis(L, degree, label; basis=source)) do w
+            length(w) == 2 || return true
+            p, q = [QMBCertify.location(cld(Int(i), 3)) for i in w]
+            dx, dy = map(d -> min(abs(d), L - abs(d)), p .- q)
+            square ? max(dx,dy) <= 2 : dx + dy <= 3
+        end
+    end
     basis == "plaquette" && return standard(4)
     words = standard(3)
+    if basis == "oit-connected"
+        # Keep the original prefix once, then append all distant pairs and
+        # all missing connected triples, including every Cartesian component.
+        pairs = global_basis(L, degree, label; basis="oit-pairs")
+        triples = global_basis(L, degree, label; basis="oit-comm")
+        append!(pairs, filter(w -> length(w)==3, triples))
+        return unique!(pairs)
+    end
+    if basis in ("oit-products", "oit-comm", "paths7")
+        old = basis == "paths7" ? words : global_basis(L, degree, label; basis="oit")
+        # All zigzag placements, or all paths of two interaction bonds.
+        other = basis == "oit-products" ? "zigzag" : "interaction:" * join(
+            (join(3 .* collect(s) .+ collect(a), ",") for s in ((0,1,12),(0,2,11),(0,11,22))
+             for a in ((0,0,0),(0,0,1),(0,1,0),(0,1,1),(0,1,2))), ":")
+        extra_rows = global_basis(L, degree, label; basis=other)
+        append!(old, filter(w -> length(w)==(basis=="oit-products" ? 4 : 3),extra_rows))
+        return unique!(sort!.(old))
+    end
+    if basis in ("oit-path", "oit-pairs", "oit-axis4", "oit-diag3")
+        words = global_basis(L, degree, label; basis="oit")
+        axes = unique([mod1.(w, 3) for w in words if length(w)==2])
+        if basis in ("oit-path", "oit-diag3")
+            append!(words, filter(w -> length(w)==3, global_basis(L, degree, label; basis="diag3")))
+        end
+        if basis == "oit-diag3"
+            sort!.(words)
+            return unique!(words)
+        end
+        for x in 0:9, y in 0:9
+            dx,dy = min(x,10-x),min(y,10-y)
+            max(dx,dy)>3 || continue
+            basis != "oit-pairs" && dx+dy != 4 && continue
+            for a in axes, i in 0:9, j in 0:9
+                seed = UInt16[a[1], 3*(slabel(1+x,1+y; L=L)-1)+a[2]]
+                push!(words,transform(seed,L,(i,j)))
+            end
+        end
+        sort!.(words)
+        unique!(words)
+        @assert count(w->length(w)==2,words) == (basis=="oit-pairs" ? 4950 : 2600)*(label==0 ? 3 : 2)
+        return words
+    end
+    if basis in ("diag3", "diag34")
+        axes3 = unique([mod1.(w, 3) for w in words if length(w) == 3])
+        for a in axes3, dy in (-1,1)
+            seed = UInt16[3*(slabel(1+i,1+dy*i; L=L)-1)+a[i+1] for i in 0:2]
+            for x in 0:L-1, y in 0:L-1
+                push!(words, transform(seed, L, (x,y)))
+            end
+        end
+        basis == "diag3" && return words
+        basis = "diagonal"
+    end
     if basis == "line4"
         axes = unique([mod1.(w, 3) for w in standard(4) if length(w) == 4])
         for a in axes, (x,y) in ((1,0),(0,1))
@@ -49,7 +173,7 @@ function global_basis(L, degree, label; extra=true, basis="standard")
                 push!(words, transform(seed, L, (i,j)))
             end
         end
-    elseif haskey(FOUR_SITES,basis) || basis in ("oi", "all5")
+    elseif haskey(FOUR_SITES,basis) || haskey(FOUR_COMBINATIONS,basis)
         axes = unique([mod1.(w, 3) for w in standard(4) if length(w) == 4])
         for points in four_shapes(basis), a in axes
             seed = UInt16[3*(slabel(1+x,1+y; L=L)-1)+a[i] for (i,(x,y)) in enumerate(points)]
@@ -114,13 +238,15 @@ function orbits(words, L)
     return (; reps, shifts, stabilizers, inversion)
 end
 
-function products(orbits, L, ids)
+function products(orbits, L, ids; workers=Threads.nthreads())
     (; reps, shifts) = orbits
     n = length(reps)
     # Signed moment index. Multiplying each row by i^degree makes every
     # nonzero real-space moment real under the Pauli parity selection rule.
     terms = zeros(Int32, length(shifts), n, n)
-    for j in 1:n
+    # Each column has a private dictionary. Merge in serial traversal order
+    # so the same moment is assigned the same ID at every thread count.
+    function column(j, index)
         for (r, shift) in enumerate(shifts)
             translated = transform(reps[j], L, shift)
             for i in 1:j
@@ -128,14 +254,46 @@ function products(orbits, L, ids)
                 iszero(phase) && continue
                 sign = phase * im^mod(length(reps[j])-length(reps[i]), 4)
                 @assert isreal(sign)
-                id = get!(ids, word, length(ids)+1)
+                id = get!(index, word, length(index)+1)
                 terms[r,i,j] = Int32(real(sign))*id
                 back = 1 + mod(-shift[1], L)*L + mod(-shift[2], L)
                 terms[back,j,i] = terms[r,i,j]
             end
         end
-        if j % 20 == 0 || j == n
-            SolverLog.line("Relative products: $j/$n, moments=$(length(ids))")
+        return index
+    end
+    width = clamp(workers, 1, Threads.nthreads())
+    for start in 1:width:n
+        batch = start:min(n,start+width-1)
+        if width == 1
+            column(start, ids)
+        else
+            localids = Vector{Dict{Word,Int32}}(undef,length(batch))
+            Threads.@threads for t in eachindex(batch)
+                localids[t] = column(batch[t], Dict{Word,Int32}())
+            end
+            for (j, index) in zip(batch, localids)
+                mapping = zeros(Int32, length(index))
+                ordered = Vector{Word}(undef, length(index))
+                for (w,k) in index
+                    ordered[k] = w
+                end
+                for (k,w) in enumerate(ordered)
+                    mapping[k] = get!(ids, w, length(ids)+1)
+                end
+                for i in 1:j, (r,shift) in enumerate(shifts)
+                    v = terms[r,i,j]
+                    iszero(v) && continue
+                    terms[r,i,j] = sign(v)*mapping[abs(v)]
+                    if i != j
+                        back = 1 + mod(-shift[1], L)*L + mod(-shift[2], L)
+                        terms[back,j,i] = terms[r,i,j]
+                    end
+                end
+            end
+        end
+        if div(last(batch),20) > div(start-1,20) || last(batch)==n
+            SolverLog.line("Relative products: $(last(batch))/$n, moments=$(length(ids)), workers=$width")
             flush(stdout)
         end
     end
@@ -257,7 +415,7 @@ function export_witness(path, L, sectors, corner, read_gram; region=corner ? "co
         x, y = QMBCertify.location(cld(Int(p), 3)) .- 1
         return 3*(x*L+y) + mod(Int(p)-1, 3)
     end
-    scale = 1 << 38
+    scale = 1 << 46
     quantize(a) = round.(Int64, scale .* vec(a))
     function gram_root(id, n)
         z = zeros(n,n)
@@ -314,12 +472,20 @@ end
 
 function foreach_block(emit, L, sectors, rdms, moments)
     sizes = Int[]
-    for (o, terms) in sectors, x in 0:L÷2, y in 0:x
-        n, block = coefficients(o, terms, L, (x,y), moments)
-        push!(sizes, n)
-        emit(length(sizes), n, block)
-        SolverLog.line("Block $(length(sizes)): k=($x,$y) n=$n nnz=$(nnz(block))")
-        flush(stdout)
+    waves = [(x,y) for x in 0:L÷2 for y in 0:x]
+    # Bound the number of concurrent sparse assemblies independently of CPU count.
+    width = clamp(parse(Int, get(ENV,"SDP_BLOCK_WORKERS","2")),1,Threads.nthreads())
+    for (o, terms) in sectors, batch in Iterators.partition(waves,width)
+        blocks = Vector{Tuple{Int,SparseMatrixCSC{Float64,Int}}}(undef,length(batch))
+        Threads.@threads for i in eachindex(batch)
+            blocks[i] = coefficients(o, terms, L, batch[i], moments)
+        end
+        for ((x,y),(n,block)) in zip(batch,blocks)
+            push!(sizes, n)
+            emit(length(sizes), n, block)
+            SolverLog.line("Block $(length(sizes)): k=($x,$y) n=$n nnz=$(nnz(block))")
+            flush(stdout)
+        end
     end
     for block in rdms
         n = isqrt(size(block, 1))

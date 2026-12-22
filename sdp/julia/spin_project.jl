@@ -16,7 +16,6 @@ function generator(w, axis)
 end
 
 function rotations(o, L)
-    @assert all(isempty(w) || length(s)==1 for (w,s) in zip(o.reps,o.stabilizers))
     lookup = Dict(Fourier.transform(w,L,r) => (i,r) for (i,w) in enumerate(o.reps) for r in o.shifts)
     terms = Tuple{Int,Int,Fourier.Offset,Int,Int}[]
     for (i,w) in enumerate(o.reps), axis in 1:3, (q,a) in generator(w,axis), (p,b) in generator(q,axis)
@@ -35,7 +34,9 @@ function project(o, terms, L, k, label)
     # J² + 32 J_x² isolates m_x=0 since j<=4.
     h = zeros(ComplexF64,length(rows),length(rows))
     for (j,i,r,axis,c) in terms
-        h[j,i] += (axis==1 ? 33 : 1)*c*cispi(-2*Fourier.wave(k,r)/L)
+        # Each translated target has |Stab(j)| representatives. The Fourier
+        # change of basis divides by sqrt(|Stab(i)| |Stab(j)|).
+        h[j,i] += length(o.stabilizers[j])*(axis==1 ? 33 : 1)*c*cispi(-2*Fourier.wave(k,r)/L)
     end
     h = u'*h*u
     @assert norm(imag(h)) < 1e-9 && norm(h-h') < 1e-9 (k,label,norm(imag(h)),norm(h-h'))

@@ -16,13 +16,38 @@ from . import packed
 from .coordinates import basis, metric
 from .direct import bond_blocks, check_archive, columns, estimate, sectors, solve
 from .joint import write_matrix
+from .replay_direct import replay
 from .line_analysis import channels, line_sizes, scalar_trace
-from .line_ablation import constrain, cross_indices, direction, max_cross
+from .line_ablation import constrain, cross_indices, direction, geometry, max_cross
 from .square_cuts import add_cut
 from .verify_direct import local_matrix, psd_penalty
 
 
 class DirectTest(unittest.TestCase):
+    def test_plaquette_line_cross(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root/'coords'
+            src.mkdir()
+            # The last two supports cross the periodic seam.
+            shapes = [[0, 3, 6, 9], [270, 0, 30, 60], [297, 270, 27, 0]]
+            self.assertEqual([geometry(w) for w in shapes], [1, 1, 2])
+            with self.assertRaises(ValueError):
+                geometry([0, 3, 6, 33])
+            words = [[0, 3], [0, 3, 6]] + shapes*6
+            (root/'witness.toml').write_text(f'[[groups]]\nwords={words}\n')
+            maps = {}
+            for k in range(21):
+                for n in (3, 6, 6, 3, 1):
+                    maps[f'{k}_{len(maps)}'] = np.eye(len(words))[:2+3*n]
+            np.savez(src/'lift.npz', **maps)
+            model = dict(L=10, basis='oi', coordinates=True, blocks=[len(u) for u in maps.values()])
+            indices = cross_indices(src, model, 'plaquette')
+            self.assertEqual(sum(len(a)*len(b) for a,b in indices.values()), 3822)
+            for lines, squares in indices.values():
+                self.assertTrue(all(geometry(words[i]) == 1 for i in lines))
+                self.assertTrue(all(geometry(words[i]) == 2 for i in squares))
+
     def test_line_degree_selection(self):
         # Synthetic lift with the real multiplicities, but a permuted row order.
         with TemporaryDirectory() as directory:
@@ -114,6 +139,39 @@ class DirectTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 solve(src, out, (), 1, save_only=True)
             optimize.assert_not_called()
+
+    def test_replay_thread_override(self):
+        with TemporaryDirectory() as directory:
+            src = Path(directory)
+            (src/'coords').mkdir()
+            metadata = ('variant="baseline"\nmoments=1\nblocks=[2]\nL=10\n'
+                        'pair_reduced=true\ncoordinates=true\n')
+            for folder in [src, src/'coords']:
+                (folder/'model.toml').write_text(metadata)
+            (src/'coords'/'words.txt').write_text('\n2 5\n')
+            archive = src/'direct.task.gz'
+            with m.Task() as task:
+                task.putintparam(m.iparam.num_threads, 27)
+                task.appendbarvars([2])
+                task.appendcons(1)
+                task.appendvars(1)
+                task.writedata(str(archive))
+            original = archive.read_bytes()
+            with (patch('sdp.replay_direct.columns', return_value=([0], [], [], np.ones((1, 1)))),
+                  patch('sdp.replay_direct.sectors', return_value=[]),
+                  patch('sdp.replay_direct.optimize_and_export') as optimize):
+                def check_threads(task, *args, **kwargs):
+                    self.assertEqual(task.getintparam(m.iparam.num_threads), 1)
+                    self.assertTrue(kwargs['replay'])
+
+                optimize.side_effect = check_threads
+                replay(src, src/'result')
+                optimize.assert_called_once()
+                with self.assertRaises(FileExistsError):
+                    replay(src, src/'result')
+                with self.assertRaises(ValueError):
+                    replay(src, src/'result2', threads=0)
+            self.assertEqual(archive.read_bytes(), original)
 
     def test_local_cut(self):
         with m.Task() as task:

@@ -329,7 +329,7 @@ def solve(src, out, shape, threads, use_packed=False, save_only=False, no_line_c
                 add_cone(task, block)
             log(f'2S={spin} sizes={[u.shape[1] for u in bases]} elapsed={time.monotonic()-start:.2f}')
         if no_line_cross:
-            from .line_ablation import constrain, cross_indices, max_cross
+            from .line_ablation import constrain, cross_indices
             if use_packed:
                 raise ValueError('Line ablation requires native Gram blocks')
             indices = cross_indices(src, model, no_line_cross)
@@ -341,43 +341,63 @@ def solve(src, out, shape, threads, use_packed=False, save_only=False, no_line_c
         if save_only:
             # Release the assembled task before loading the archive for comparison.
             return task_dimensions(task)
-        code = task.optimize()
-        sol = m.soltype.itr
-        if not task.solutiondef(sol):
-            raise RuntimeError(f'No solution: {code}')
-        info = task.getsolutioninfo(sol)
-        x = np.array(task.getxx(sol))
-        status = {'shape': shape, 'sizes': dims, 'L': model['L'], 'threads': threads, 'packed': use_packed,
-                  'mosek': m.Env.getversion(), 'return_code': str(code), 'status': str(task.getsolsta(sol)),
-                  'primal': info[0], 'dual': info[6], 'numerical': -info[0], 'moment': -info[6],
-                  'gap': abs(info[0]-info[6]),
-                  'sos_violation': max(info[1:6]), 'moment_violation': max(info[7:]),
-                  'assembly_seconds': stamp-start, 'solve_seconds': time.monotonic()-stamp,
-                  'peak_rss_bytes': resource.getrusage(0).ru_maxrss*1024}
-        (out/'status.json').write_text(json.dumps(status, indent=2, allow_nan=False))
-        log(f"Termination={code}, solution={status['status']}, solve_seconds={status['solve_seconds']:.2f}")
-        objectives(info[0], info[6], scale=-1)
-        grams = []
-        with (out/'gram.bin').open('xb') as f:
-            for j, n in enumerate(model['blocks']):
-                if use_packed:
-                    z = packed.unpack(x, offsets, j, n)
-                else:
-                    z = np.empty(n*(n+1)//2)
-                    task.getbarxj(sol, j, z)
-                z.tofile(f)
-                grams.append(z)
-        if no_line_cross:
-            status.update(line_ablation=no_line_cross, line_cross_equalities=count,
-                          max_line_cross=max_cross(grams, indices, model['blocks']))
-            (out/'status.json').write_text(json.dumps(status, indent=2, allow_nan=False))
-        if 'original_blocks' in model:
-            from .global_spin import lift
+        optimize_and_export(task, src, out, model, shape, dims, threads, words, links, diffs,
+                            t.shape[1], stamp-start, offsets if use_packed else None,
+                            no_line_cross, indices if no_line_cross else None)
 
-            lift(grams, src, model, out)
-        (out/'local.json').write_text(json.dumps({'shape': shape, 'pair_reduced': model.get('pair_reduced', False),
-                                                 'words': [words[i] for i in links],
-                                                 'differences': diffs, 'x': x[:t.shape[1]].tolist()}, allow_nan=False))
+
+def optimize_and_export(task, src, out, model, shape, dims, threads, words, links, diffs,
+                        local_size, setup_seconds, offsets=None, no_line_cross=False, indices=None,
+                        replay=False):
+    use_packed = offsets is not None
+    stamp = time.monotonic()
+    code = task.optimize()
+    sol = m.soltype.itr
+    if not task.solutiondef(sol):
+        raise RuntimeError(f'No solution: {code}')
+    info = task.getsolutioninfo(sol)
+    x = np.array(task.getxx(sol))
+    status = {'shape': shape, 'sizes': dims, 'L': model['L'], 'threads': threads, 'packed': use_packed,
+              'mosek': m.Env.getversion(), 'return_code': str(code), 'status': str(task.getsolsta(sol)),
+              'primal': info[0], 'dual': info[6], 'numerical': -info[0], 'moment': -info[6],
+              'gap': abs(info[0]-info[6]),
+              'sos_violation': max(info[1:6]), 'moment_violation': max(info[7:]),
+              ('load_seconds' if replay else 'assembly_seconds'): setup_seconds,
+              'solve_seconds': time.monotonic()-stamp,
+              'peak_rss_bytes': resource.getrusage(0).ru_maxrss*1024}
+    (out/'status.json').write_text(json.dumps(status, indent=2, allow_nan=False))
+    log(f"Termination={code}, solution={status['status']}, solve_seconds={status['solve_seconds']:.2f}")
+    objectives(info[0], info[6], scale=-1)
+    basis = model.get('basis', '')
+    if basis.split(':')[0] == 'interaction' or basis.startswith('oit-') or basis in (
+        'oil', 'otl', 'itl', 'oitl', 'paths7', 'manhattan3', 'manhattan3-paths',
+        'square5', 'square5-paths', 'manhattan4', 'manhattan4-paths', 'manhattan5', 'manhattan5-paths', 'axis4', 'axis4-paths',
+    ):
+        # The solver minimizes -gamma. Equality multipliers are minus the moments.
+        np.save(out/'moments.npy', np.r_[1., -np.asarray(task.gety(sol))])
+    grams = []
+    with (out/'gram.bin').open('xb') as f:
+        for j, n in enumerate(model['blocks']):
+            if use_packed:
+                z = packed.unpack(x, offsets, j, n)
+            else:
+                z = np.empty(n*(n+1)//2)
+                task.getbarxj(sol, j, z)
+            z.tofile(f)
+            grams.append(z)
+    if no_line_cross:
+        from .line_ablation import max_cross
+
+        status.update(line_ablation=no_line_cross, line_cross_equalities=sum(len(h)*len(v) for h,v in indices.values()),
+                      max_line_cross=max_cross(grams, indices, model['blocks']))
+        (out/'status.json').write_text(json.dumps(status, indent=2, allow_nan=False))
+    if 'original_blocks' in model:
+        from .global_spin import lift
+
+        lift(grams, src, model, out)
+    (out/'local.json').write_text(json.dumps({'shape': shape, 'pair_reduced': model.get('pair_reduced', False),
+                                             'words': [words[i] for i in links],
+                                             'differences': diffs, 'x': x[:local_size].tolist()}, allow_nan=False))
 
 
 if __name__ == '__main__':
@@ -390,8 +410,8 @@ if __name__ == '__main__':
     mode.add_argument('--save-only', action='store_true', help='Write and reload the task without optimizing')
     p.add_argument('--packed', action='store_true', help='Represent Fourier Gram matrices by scalar svec coordinates')
     p.add_argument('--threads', type=int, default=27)
-    p.add_argument('--no-line-cross', nargs='?', const='hv', choices=['hv', '2x4', '3x4'],
-                   help='Zero one line4 Gram cross-block (default: horizontal/vertical)')
+    p.add_argument('--no-line-cross', nargs='?', const='hv', choices=['hv', '2x4', '3x4', 'plaquette'],
+                   help='Zero one Gram cross-block (plaquette for oi, otherwise line4)')
     args = p.parse_args()
     shape = () if args.shape == 'none' else tuple(map(int, args.shape.split('x')))
     if args.estimate and not shape:

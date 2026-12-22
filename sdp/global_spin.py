@@ -74,7 +74,11 @@ def split(src, dst):
                 z = (block @ y).reshape(m, m).T
                 reduced.extend(np.tile(np.linalg.eigvalsh(z), 2*spin+1))
             if label:
-                np.testing.assert_allclose(np.sort(orig), np.sort(reduced), atol=1e-8, rtol=0)
+                momentum = [(i, j) for i in range(6) for j in range(i + 1)][k]
+                np.testing.assert_allclose(
+                    np.sort(orig), np.sort(reduced), atol=1e-8, rtol=0,
+                    err_msg=f'Spin spectrum mismatch at k={momentum}, source blocks {k} and {b}',
+                )
         if rotation.read(1) or f.read(1):
             raise ValueError('Trailing data')
     np.savez(dst/'lift.npz', **lifts)

@@ -72,7 +72,9 @@ def build(task, stream, model, balance=False):
         raise ValueError('Trailing Fourier coefficients')
 
 
-def solve(out, mode='default'):
+def solve(out, mode='default', threads=28):
+    if threads < 1:
+        raise ValueError('Expected a positive thread count')
     model = tomllib.loads((out / 'model.toml').read_text())
     target = out / 'fourier.task.gz'
     if target.exists() or m.Env.getversion()[0] != 11:
@@ -93,7 +95,7 @@ def solve(out, mode='default'):
         sizes = [task.getdimbarvarj(j) for j in range(task.getnumbarvar())]
         if sizes != model['blocks'] or task.getobjsense() != m.objsense.minimize:
             raise ValueError('Wrong block dimensions or objective sense')
-        task.putintparam(m.iparam.num_threads, 28)
+        task.putintparam(m.iparam.num_threads, threads)
         tol = [task.getdouparam(getattr(m.dparam, f'intpnt_co_tol_{k}'))
                for k in ('pfeas', 'dfeas', 'rel_gap', 'near_rel')]
         if tol != [1e-8, 1e-8, 1e-8, 1000.]:
@@ -108,7 +110,7 @@ def solve(out, mode='default'):
         start = time.monotonic()
         code = task.optimize()
         sol = m.soltype.itr
-        model.update(mosek=model['builder'], threads=28, tolerances=tol, return_code=str(code),
+        model.update(mosek=model['builder'], threads=threads, tolerances=tol, return_code=str(code),
                      normal_termination=code == m.rescode.ok,
                      seconds=time.monotonic()-start, moments=task.getnumcon(), optimal=False)
         model['solution_defined'] = task.solutiondef(sol)
@@ -135,12 +137,12 @@ def solve(out, mode='default'):
                     raise ValueError(f'Nonfinite Gram block {j}')
                 x.tofile(stream)
         partial.rename(out / 'gram.bin')
-        log(f"Numerical = {model['numerical_spin_per_site']}")
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--mode', choices=('default', 'unscaled', 'dual', 'balanced'), default='default')
+    parser.add_argument('--threads', type=int, default=28, help='MOSEK thread count (default: 28)')
     args = parser.parse_args()
-    solve(args.out, args.mode)
+    solve(args.out, args.mode, args.threads)

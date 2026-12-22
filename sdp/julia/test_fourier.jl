@@ -4,10 +4,83 @@ using LinearAlgebra, QMBCertify, Random, Test
 include("spin_project.jl")
 using .Fourier: Word, orbits, products, coefficients
 
+@testset "Periodic pair cutoffs" begin
+    for shape in ("manhattan3", "square5", "manhattan5"), (suffix, triples) in (("", 16200), ("-paths", 54000))
+        basis = shape * suffix
+        counts = zeros(Int,4)
+        for label in 0:1
+            rows = Fourier.global_basis(10,3,label; basis)
+            for w in rows
+                counts[1+length(w)] += 1+2label
+            end
+            pairs = Set(Tuple(sort([QMBCertify.location(cld(Int(i),3)) for i in w])) for w in rows if length(w)==2)
+            @test length(pairs) == (shape == "manhattan5" ? 2900 : 1200)
+            @test ((1,1),(3,10)) in pairs
+            @test (((1,1),(1,8)) in pairs) == (shape != "square5")
+            @test (((1,1),(3,3)) in pairs) == (shape != "manhattan3")
+            @test (((1,1),(4,3)) in pairs) == (shape == "manhattan5")
+            @test (((1,1),(1,6)) in pairs) == (shape == "manhattan5")
+            @test (((1,1),(6,1)) in pairs) == (shape == "manhattan5")
+            @test ((1,1),(6,2)) ∉ pairs
+            orbits(rows,10)
+        end
+        @test counts == [1,300,(shape == "manhattan5" ? 26100 : 10800),triples]
+    end
+end
+
+@testset "Interaction graph and selected row orbits" begin
+    for (L, basis, count) in [(4,"interaction",625), (10,"interaction",3901),
+                              (10,"interaction:0,3,31:0,4,32:0,3,6",11701)]
+        total = 0
+        for label in 0:1
+            rows = Fourier.global_basis(L,3,label; basis)
+            @test length(unique(sort.(rows))) == length(rows)
+            orbits(rows,L)
+            total += (1+2label)*length(rows)
+        end
+        @test total == count
+    end
+end
+
+@testset "All pairs and connected triples on the 10x10 torus" begin
+    counts = zeros(Int,5)
+    for label in 0:1
+        rows = Fourier.global_basis(10,3,label; basis="oit-connected")
+        old = sort!.(Fourier.global_basis(10,3,label; basis="oit"))
+        @test rows[1:length(old)] == old
+        @test length(Set(rows)) == length(rows)
+        for w in rows
+            counts[length(w)+1] += 1+2label
+        end
+        o = orbits(rows,10)
+        terms = rotations(o,10)
+        for k in ((0,0),(1,0),(1,1))
+            q = reduce(hcat,project(o,terms,10,k,label))
+            @test q'*q ≈ I atol=1e-10
+        end
+    end
+    @test counts == [1,300,4950*9,2000*27,700*81]
+end
+
+@testset "Matched diagonal triples and quadruples" begin
+    total = 0
+    for label in 0:1
+        rows(b) = Fourier.global_basis(10,3,label; basis=b)
+        a, b, c, d = rows.(("standard","diagonal","diag3","diag34"))
+        @test d == vcat(c, b[length(a)+1:end])
+        @test c[1:length(a)] == a
+        @test length(Set(sort.(d))) == length(d)
+        orbits(d,10)
+        total += (1+2label)*(length(c)-length(a))
+    end
+    @test total == 5400
+end
+
 @testset "D4 orbits of four-site supports" begin
     counts = Dict("plaquette"=>1, "line4"=>2, "tee"=>4, "zigzag"=>4, "ell"=>8,
                   "diagonal"=>2, "diamond"=>1, "diagbend"=>8, "parallel"=>2,
-                  "diagpair"=>2, "mixed"=>8, "oi"=>3, "all5"=>19)
+                  "diagpair"=>2, "mixed"=>8, "oi"=>3, "ot"=>5, "it"=>6, "oit"=>7,
+                  "oil"=>11, "otl"=>13, "itl"=>14, "oitl"=>15, "all5"=>19)
     @test length(Set(Iterators.flatten(Fourier.four_shapes(b) for b in keys(Fourier.FOUR_SITES)))) == 42
     for (basis, count) in counts
         @test length(Fourier.four_shapes(basis)) == count
@@ -30,9 +103,9 @@ using .Fourier: Word, orbits, products, coefficients
             @test length(Set(sort.(words))) == length(words)
             @test all(length(s)==1 for (w,s) in zip(o.reps,o.stabilizers) if !isempty(w))
             total += (label == 0 ? 1 : 3)*length(words)
-            if basis == "oi" || basis == "all5"
+            if haskey(Fourier.FOUR_COMBINATIONS, basis)
                 combined = Set(sort.(words))
-                parts = basis == "oi" ? ("plaquette","line4") : ("plaquette","line4","tee","zigzag","ell")
+                parts = Fourier.FOUR_COMBINATIONS[basis]
                 for part in parts
                     @test issubset(Set(sort.(Fourier.global_basis(10,3,label;basis=part))),combined)
                 end

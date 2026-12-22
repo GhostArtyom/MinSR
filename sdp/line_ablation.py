@@ -1,4 +1,4 @@
-"""Isolate orientation or degree cross-blocks of the line4 SOS Gram matrix."""
+"""Isolate orientation, geometry or degree cross-blocks of the SOS Gram matrix."""
 
 import tomllib
 from pathlib import Path
@@ -18,11 +18,24 @@ def direction(word):
     raise ValueError('Expected axial lines')
 
 
+def geometry(word):
+    if len(word) != 4:
+        return 0
+    xy = [divmod(p//3, 10) for p in word]
+    dims = sorted(len(set(axis)) for axis in zip(*xy))
+    if dims == [1, 4]:
+        return 1
+    if dims == [2, 2]:
+        return 2
+    raise ValueError('Expected a line or plaquette')
+
+
 def cross_indices(src, model, mode='hv'):
-    if mode not in ('hv', '2x4', '3x4'):
+    if mode not in ('hv', '2x4', '3x4', 'plaquette'):
         raise ValueError('Unknown line ablation')
-    if model['L'] != 10 or model['basis'] != 'line4' or not model.get('coordinates'):
-        raise ValueError('Expected 10x10 line4 coordinates')
+    basis = 'oi' if mode == 'plaquette' else 'line4'
+    if model['L'] != 10 or model['basis'] != basis or not model.get('coordinates'):
+        raise ValueError(f'Expected 10x10 {basis} coordinates')
     # Exported orbit order also indexes the real Fourier basis. Inversion
     # preserves direction. Only the identity drops out at nonzero momentum.
     witness = tomllib.loads((Path(src).parent/'witness.toml').read_text())
@@ -32,7 +45,8 @@ def cross_indices(src, model, mode='hv'):
             block, j = map(int, name.split('_'))
             sector, k = divmod(block, 21)
             words = witness['groups'][sector]['words']
-            labels = np.array([direction(w) if mode == 'hv' else
+            labels = np.array([geometry(w) if mode == 'plaquette' else
+                               direction(w) if mode == 'hv' else
                                2 if len(w) == 4 else int(len(w) == int(mode[0]))
                                for w in words if w or not k])
             u = lifts[name]
@@ -48,7 +62,7 @@ def cross_indices(src, model, mode='hv'):
                 result[j] = (h, v)
     # Spin multiplicities: 24 pairs (1,1,1), 6 triples (1,3,2,1),
     # and two axial lines (3,6,6,3,1) per momentum.
-    expected = {'hv': 1911, '2x4': 21*24*30, '3x4': 21*6*72}
+    expected = {'hv': 1911, 'plaquette': 2*1911, '2x4': 21*24*30, '3x4': 21*6*72}
     if sum(len(h)*len(v) for h,v in result.values()) != expected[mode]:
         raise ValueError('Unexpected spin multiplicities')
     return result
