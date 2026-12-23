@@ -70,7 +70,11 @@ MinSR is the reproduction repository for *Empowering deep neural quantum states 
 
 ## Paper references
 
-Paper materials are in [`docs/Chen-2024-MinSR/`](docs/Chen-2024-MinSR/). Use the published PDF to verify equations, figures, and reproduction details. The Markdown is useful for searching, and the Chinese analysis is a reading guide.
+Paper materials are in [`docs/Chen-2024-MinSR/`](docs/Chen-2024-MinSR/), [`docs/Wang-2024-SDP/`](docs/Wang-2024-SDP/), and [`docs/Rende-2024-SR-Identity/`](docs/Rende-2024-SR-Identity/). Use the published PDFs to verify equations, figures, and reproduction details. The Markdown is useful for searching, and each Chinese analysis is a reading guide.
+
+- [Published paper (PDF)](docs/Rende-2024-SR-Identity/paper.pdf)
+- [Searchable full text (Markdown)](docs/Rende-2024-SR-Identity/paper.md)
+- [Chinese paper analysis](docs/Rende-2024-SR-Identity/analysis.md)
 
 - [Published paper (PDF)](docs/Chen-2024-MinSR/paper.pdf)
 - [Searchable full text (Markdown)](docs/Chen-2024-MinSR/paper.md)
