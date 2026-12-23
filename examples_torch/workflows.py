@@ -1,6 +1,6 @@
 import csv
 import json
-import re
+import os
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -21,6 +21,7 @@ from quantax_torch.utils import (
 )
 from quantax_torch.utils.logger import thermalization_progress
 from .diagnostics import StepDiagnostics
+from .training_checkpoints import checkpoint_kind, latest_checkpoint, prune_rolling, training_trace
 from .thermal_checkpoint import (
     measurement_signature, read_thermal_checkpoint, restore_thermal_checkpoint, save_thermal_checkpoint,
 )
@@ -367,28 +368,13 @@ def _log_cuda_paths(logger, config, state, sampler, hamiltonian, optimizer=None)
         optimizer.log_backends(logger)
 
 
-def _restore_training_trace(log_file, resume_step, energies, variances):
-    pattern = re.compile(r" E=([^,]+), Var=([^,]+), (\d+)/\d+, [^,]+, ([^,]+)$")
-    elapsed = 0.0
-    with log_file.open(encoding="utf-8") as log:
-        rows = (pattern.search(line) for line in log)
-        for index, row in enumerate(filter(None, rows), 1):
-            energy, variance, step, seconds = row.groups()
-            if int(step) != index or index > resume_step:
-                raise ValueError(f"Training log {log_file} does not end at checkpoint step {resume_step}.")
-            energies.append(float(energy))
-            variances.append(float(variance))
-            elapsed = float(seconds)
-    if energies.data.size != resume_step:
-        raise ValueError(f"Training log {log_file} does not end at checkpoint step {resume_step}.")
-    return elapsed
-
-
 def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None, sweep_steps=None,
-          diagnostics_file=None, resume_step=0):
+          diagnostics_file=None, resume_step=0, resume_latest=None):
     if steps < 1:
         raise ValueError("steps must be positive.")
-    if symmetric and param_file is None:
+    if resume_latest is not None and (param_file is not None or resume_step or config.diagnostics):
+        raise ValueError("Latest recovery requires a run directory without explicit weights or diagnostics.")
+    if symmetric and param_file is None and resume_latest is None:
         raise ValueError("Symmetry-projected training requires --param-file.")
     if resume_step and (resume_step < 0 or not symmetric or Path(param_file).suffix != ".pt"):
         raise ValueError("In-place continuation requires a PyTorch symmetry training checkpoint.")
@@ -397,18 +383,36 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
     suffix = "_symm" if symmetric else ""
     start = perf_counter()
     log_name = f"training{suffix}.log"
+    resume_dir = checkpoint.parent if resume_step else resume_latest
     run, logger, handler = create_run(config.output_dir, config.system, f"minsr.torch.train{suffix}",
-                                      log_file=log_name, resume_dir=checkpoint.parent if resume_step else None)
+                                      log_file=log_name, resume_dir=resume_dir)
     print(f"Stage log: {run / log_name}", flush=True)
     previous_backend = None
-    stage_started = not resume_step
+    stage_started = resume_dir is None
     try:
         energies, variances = DataTracer(), DataTracer()
-        elapsed_before_resume = (_restore_training_trace(run / log_name, resume_step, energies, variances)
-                                 if resume_step else 0.0)
+        elapsed_before_resume = 0.0
         total_steps = steps + resume_step
+        if symmetric and "MINSR_SYMM_MEMORY_FRACTION" in os.environ:
+            fraction = float(os.environ["MINSR_SYMM_MEMORY_FRACTION"])
+            torch.cuda.set_per_process_memory_fraction(fraction, torch.device(config.device))
+            logger.info(f"Symmetry CUDA allocator fraction: {fraction}")
         hamiltonian, state = _system(config, symmetric, checkpoint, local_energy_default=_CUDA_LOCAL_ENERGY_BATCH,
                                      resume_step=resume_step)
+        if resume_dir is not None:
+            rows = training_trace(run / log_name)
+            if resume_latest is not None:
+                expected = dict(network=config.network, L=config.L, system=config.system,
+                                symmetry=_sector(config, symmetric), reweight=config.training_reweight)
+                resume_step, checkpoint = latest_checkpoint(run, suffix, state, expected, len(rows))
+                if total_steps <= resume_step:
+                    raise ValueError(f"Target {total_steps} must exceed checkpoint step {resume_step}.")
+                state.load(checkpoint)
+            elif len(rows) != resume_step:
+                raise ValueError(f"Training log does not end at checkpoint step {resume_step}.")
+            for energy, variance, elapsed_before_resume in rows[:resume_step]:
+                energies.append(energy)
+                variances.append(variance)
         cuda = state.device.type == "cuda"
         ozaki_cublas = config.ozaki_cublas
         if ozaki_cublas == "auto" and config.architecture != "ressum":
@@ -421,6 +425,8 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
         if jacobian_batch is None and cuda:
             jacobian_batch = _CUDA_JACOBIAN_BATCH
         if resume_step:
+            if resume_latest is not None and len(rows) > resume_step:
+                logger.info(f"Keeping original log; discarding steps {resume_step + 1}–{len(rows)} from active trace.")
             logger.info(f"Resuming from {checkpoint.name} at step {resume_step + 1}/{total_steps} "
                         f"| thermal_steps={thermal:d} | sweep_steps={sweep:d}")
             stage_started = True
@@ -446,8 +452,14 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
             energy_spike_guard=True, ozaki_cublas=ozaki_cublas,
             host_jacobian_cache=config.host_jacobian_cache,
         )
+        if symmetric and "MINSR_SYMM_GRAM_COLUMNS" in os.environ:
+            columns = int(os.environ["MINSR_SYMM_GRAM_COLUMNS"])
+            if columns <= 0 or optimizer._ozaki_gram is None:
+                raise ValueError("A positive column limit and Ozaki are required.")
+            optimizer._ozaki_gram.max_columns = columns
+            logger.info(f"Ozaki Gram column limit: {columns}")
         setup_plot_font()
-        thermal_progress = None if resume_step else thermalization_progress(logger, start)
+        thermal_progress = thermalization_progress(logger, start)
         sampler = _sampler(config, state, reweight, thermal, sweep, thermal_progress)
         title = f"J1-J2 Heisenberg, square {config.L}x{config.L}, J1={config.J1:g}, J2={config.J2:g}"
         baseline = -199.0859 if (config.L, config.J1, config.J2) == (10, 1.0, 0.5) else None
@@ -489,13 +501,17 @@ def train(config, *, steps, param_file=None, symmetric=False, thermal_steps=None
             plot_every = 10 if n <= 100 else 100
             if n % plot_every == 0 or n == total_steps:
                 save_training_plots(energies, variances, run, title, n, baseline=baseline, suffix=suffix)
-            if n % 100 == 0 or n == total_steps:
+            kind = checkpoint_kind(n, total_steps, symmetric)
+            if kind:
                 state.save(run / f"params{suffix}_{n}.pt", metadata={
+                    "checkpoint_kind": kind,
                     "network": config.network, "L": config.L, "system": config.system,
                     "symmetry": _sector(config, symmetric), "step": n, "seed": config.seed,
                     **({"solver": "experimental_lanczos"} if config.experimental_lanczos else {}),
                     "reweight": reweight, **({"gram": "Ozaki FP64 DSYRK"} if optimizer.ozaki_cublas else {}),
                 })
+                if symmetric and kind == "rolling":
+                    prune_rolling(run, n)
             end = perf_counter()
             log_progress(logger, energy, variance, n, total_steps, end - step_start, elapsed_before_resume + end - start)
     except (Exception, KeyboardInterrupt):

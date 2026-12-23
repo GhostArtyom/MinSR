@@ -59,6 +59,7 @@ class OzakiGram:
     """Use a private cuBLAS handle so emulation mode is limited to Gram updates."""
 
     def __init__(self, library_path, device):
+        self.max_columns = None
         path = Path(library_path).expanduser().resolve(strict=True)
         library = ctypes.CDLL(str(path))
         create = _bind(library, "cublasCreate_v2", ctypes.POINTER(_PTR))
@@ -111,6 +112,10 @@ class OzakiGram:
         if torch.is_grad_enabled() and (out.requires_grad or block.requires_grad):
             raise ValueError("Ozaki DSYRK does not support autograd through the Gram.")
         if block.shape[1] == 0:
+            return
+        if self.max_columns is not None and block.shape[1] > self.max_columns:
+            for part in block.split(self.max_columns, dim=1):
+                self.add_lower_(out, part.contiguous())
             return
         block = block.resolve_neg().contiguous()
         with self._lock, torch.cuda.device(self.device):

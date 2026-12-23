@@ -320,7 +320,7 @@ def _run_stage(stage, checkpoint, config, options):
 
 
 def main(config=None, *, steps=None, symm_steps=None, measure_steps=None, from_checkpoint=FROM_CHECKPOINT,
-         initial_weights=None, resume_in_place=False):
+         initial_weights=None, resume_in_place=False, resume_latest=None):
     if initial_weights is not None and from_checkpoint is not None:
         raise ValueError("Choose either initial weights or a checkpoint for symmetry training.")
     if resume_in_place and (from_checkpoint is None or symm_steps is None):
@@ -330,7 +330,22 @@ def main(config=None, *, steps=None, symm_steps=None, measure_steps=None, from_c
         stage: _stage_options(stage, config, length)
         for stage, length in (("train", steps), ("train_symm", symm_steps), ("measure", measure_steps))
     }
-    if from_checkpoint is None:
+    resume_symm = False
+    if resume_latest is not None:
+        if config.diagnostics:
+            raise ValueError("--resume-latest does not support --diagnostics.")
+        if initial_weights is not None or from_checkpoint is not None:
+            raise ValueError("--resume-latest cannot be combined with explicit weights.")
+        directory = Path(resume_latest).expanduser().resolve()
+        resume_symm = (directory / "training_symm.log").is_file()
+        if resume_symm == (directory / "training.log").is_file():
+            raise ValueError("Specify a run directory containing exactly one training log.")
+        if (symm_steps if resume_symm else steps) is None:
+            raise ValueError("Specify the target total with --symm-steps or --steps for the resumed stage.")
+        stages["train_symm" if resume_symm else "train"][1]["resume_latest"] = directory
+    if resume_symm:
+        checkpoint = None
+    elif from_checkpoint is None:
         checkpoint = _run_stage("train", initial_weights, *stages["train"])
         print(f"Training checkpoint: {checkpoint}", flush=True)
     else:
@@ -367,13 +382,15 @@ if __name__ == "__main__":
     parser.add_argument("--resume-in-place", action="store_true",
                         help="Append remaining symmetry steps to the checkpoint's original run.")
     weights = parser.add_mutually_exclusive_group()
+    weights.add_argument("--resume-latest", type=Path,
+                         help="Resume the newest valid weights in a training directory; steps are target totals.")
     weights.add_argument("--from-checkpoint", type=Path, default=FROM_CHECKPOINT,
                          help="Skip ordinary training and load these weights for symmetry training.")
     weights.add_argument("--initial-weights", type=Path,
                          help="Load these weights before the first ordinary training step.")
     args = vars(parser.parse_args())
     controls = {key: args.pop(key) for key in (
-        "steps", "symm_steps", "measure_steps", "from_checkpoint", "initial_weights", "resume_in_place",
+        "steps", "symm_steps", "measure_steps", "from_checkpoint", "initial_weights", "resume_in_place", "resume_latest",
     )}
     if args["architecture"] == PIPELINE_CONFIG.architecture:
         for key in ("depth", "channels", "max_parallel", "jacobian_batch"):

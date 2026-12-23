@@ -91,6 +91,21 @@ ResNet 可加 `--separable`，用同一批样本分别筛选局域能量和 MinS
 
 独立测量默认写入 `runs/measurements/<system>/<timestamp>/`。故障排查用 `--output-dir runs/diagnostics`，临时测试用 `--output-dir runs/.tmp/<测试名>`。
 
+### 训练检查点与续训
+
+普通训练和对称训练均永久保留每 100 步和最后一步的权重。对称训练另存每 10 步的滚动权重，仅保留最近 3 份。先原子替换新文件，再清理明确标记为滚动的旧文件。绘图频率不变。[保存与恢复逻辑](../examples_torch/training_checkpoints.py)
+
+确认原进程已退出后，给 `--resume-latest` 传入包含 `training.log` 或 `training_symm.log` 的单个阶段目录。以相同网络、采样和求解配置启动，`--steps` 和 `--symm-steps` 是累计目标步数，不是剩余步数。恢复普通训练后会自动接续对称训练和测量；恢复对称训练则跳过普通训练。不支持与 `--diagnostics` 同用。
+
+```bash
+.venv/bin/python -m examples_torch.run_pipeline --resume-latest "$RUN_DIR" \
+  --depth 30 --channels 64 --nsamples 10000 --max-parallel 4096 --jacobian-batch 64 \
+  --projected-forward-batch 4096 --local-energy-forward-batch 4096 --no-host-jacobian-cache \
+  --steps 5000 --symm-steps 1000 --measure-steps 100
+```
+
+按步号从大到小核验已写入日志的检查点。损坏或含非有限值的权重跳过，配置不匹配时报错。续训追加日志，曲线只恢复到所选检查点，采样链重新热化，不是随机数级精确回放。旧的 `--resume-in-place` 仍要求显式指定对称检查点和剩余步数。
+
 ### 固定权重测量的热化检查点
 
 PyTorch 固定权重测量在热化结束后保存 `thermalized.pt`，包含全部采样链状态和随机数生成器状态。使用相同权重、种子、采样和计算配置时，可在测量命令中追加 `--thermal-checkpoint <归档目录>/thermalized.pt`，从该状态开始第 1 轮测量。换种子时重新热化。[测量入口](../examples_torch/measure.py) · [检查点实现](../examples_torch/thermal_checkpoint.py)
